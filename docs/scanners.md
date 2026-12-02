@@ -15,6 +15,22 @@ block in one repository and merely warn in another.
 
 ---
 
+## What each scanner sees
+
+A push is described two ways, and each scanner uses the one that fits:
+
+- **Every new blob** (`Target.NewBlobs`): each distinct blob the push
+  introduces, found with `git rev-list --objects ... --not --all`. This
+  includes blobs added in one commit and removed in a later commit of the
+  same push, and blobs in intermediate commits or merged branches. The
+  **secrets** scanner reads this, because a credential that was ever pushed
+  is leaked even if the tip no longer contains it.
+- **Net diff** (`Target.Files`): for an update, `old..new`; for a new ref,
+  the diff against the commits the branch grows from (the merge-base with
+  existing refs), or against the empty tree when no history exists yet.
+  The **iac** and **deps** scanners read this, because they judge the
+  resulting state, not the history.
+
 ## Secrets
 
 Three layers, in increasing cost and decreasing false-positive rate.

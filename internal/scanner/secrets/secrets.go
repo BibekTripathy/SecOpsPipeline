@@ -42,7 +42,14 @@ func (s *Scanner) Name() string { return "secrets" }
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
 	var out []finding.Finding
 
-	for _, f := range t.Files {
+	// Every blob the push introduces, so a secret added and later removed
+	// within the push is still caught. Hand-built targets may only set Files.
+	files := t.NewBlobs
+	if files == nil {
+		files = t.Files
+	}
+
+	for _, f := range files {
 		if f.Blob == "" || s.SkipPath(f.Path) {
 			continue
 		}

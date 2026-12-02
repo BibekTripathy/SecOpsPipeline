@@ -28,7 +28,15 @@ type Target struct {
 	NewRev string
 
 	Commits []gitutil.Commit
-	Files   []gitutil.ChangedFile
+	// Files is the net diff of the push (old..new, or against the branch
+	// point for a new ref). Scanners that judge the resulting state, such
+	// as IaC and dependency checks, use it.
+	Files []gitutil.ChangedFile
+	// NewBlobs is every blob the push introduces, including ones added and
+	// later removed within the push. Scanners that must see all pushed
+	// content, such as secrets, use it. Nil means "not computed", for
+	// hand-built targets; such scanners fall back to Files.
+	NewBlobs []gitutil.ChangedFile
 
 	// Blobs streams file contents from one long-lived git process shared
 	// by every plugin. When nil, ReadFile falls back to a process per

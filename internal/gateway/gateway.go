@@ -332,14 +332,19 @@ func (g *Gateway) describe(ctx context.Context, push *quarantine.Push, git gitut
 	if err != nil {
 		return nil, err
 	}
+	blobs, err := gitutil.PushedBlobs(ctx, git, u.OldRev, u.NewRev)
+	if err != nil {
+		return nil, err
+	}
 	return &scanner.Target{
-		Repo:    push.Repo,
-		Git:     git,
-		Ref:     u.Ref,
-		OldRev:  u.OldRev,
-		NewRev:  u.NewRev,
-		Commits: commits,
-		Files:   files,
+		Repo:     push.Repo,
+		Git:      git,
+		Ref:      u.Ref,
+		OldRev:   u.OldRev,
+		NewRev:   u.NewRev,
+		Commits:  commits,
+		Files:    files,
+		NewBlobs: blobs,
 	}, nil
 }
 

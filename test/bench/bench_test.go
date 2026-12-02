@@ -179,9 +179,14 @@ func describe(tb testing.TB, f *fixture) *scanner.Target {
 	if err != nil {
 		tb.Fatalf("ChangedFiles: %v", err)
 	}
+	blobs, err := gitutil.PushedBlobs(ctx, f.repo, f.oldRev, f.newRev)
+	if err != nil {
+		tb.Fatalf("PushedBlobs: %v", err)
+	}
 	return &scanner.Target{
 		Repo: "bench/repo", Git: f.repo, Ref: "refs/heads/main",
 		OldRev: f.oldRev, NewRev: f.newRev, Commits: commits, Files: files,
+		NewBlobs: blobs,
 	}
 }
 

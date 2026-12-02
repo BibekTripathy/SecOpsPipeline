@@ -16,12 +16,12 @@ they happen with or without the gateway.
 
 | Push shape | Scan time | Throughput |
 |---|---:|---:|
-| 1 file, 4 KB | 4.7 ms | 0.9 MB/s |
-| 10 files, 4 KB | 6.2 ms | 6.7 MB/s |
-| 50 files, 8 KB | 14.9 ms | 27.6 MB/s |
-| 200 files, 8 KB | 43.2 ms | 38.1 MB/s |
-| 500 files, 16 KB | 170 ms | 48.3 MB/s |
-| 50 files, 256 KB | 229 ms | 57.3 MB/s |
+| 1 file, 4 KB | 6.8 ms | 0.6 MB/s |
+| 10 files, 4 KB | 8.2 ms | 5.0 MB/s |
+| 50 files, 8 KB | 16.9 ms | 24.4 MB/s |
+| 200 files, 8 KB | 45.7 ms | 36.1 MB/s |
+| 500 files, 16 KB | 176 ms | 46.6 MB/s |
+| 50 files, 256 KB | 231 ms | 56.9 MB/s |
 
 A typical push — a handful of files — costs single-digit milliseconds. A
 500-file refactor costs under a fifth of a second. Both are far below the
@@ -34,11 +34,12 @@ not because scanning is slow. That fixed cost is the next table.
 
 | Stage | Cost |
 |---|---|
-| `describe` (git `rev-list` + `diff-tree`) | ~3.5 ms, flat |
+| `describe` (git `rev-list` x2 + `diff-tree`) | ~5.5 ms, flat |
 | secrets `ScanContent` | 64 MB/s |
 
-`describe` is two `git` process spawns and does not vary with push size, so
-it sets the floor: no push is scanned in under about 3.5 ms. Everything
+`describe` is three `git` process spawns (commits, net diff, and the full
+list of pushed blobs) and does not vary with push size, so it sets the
+floor: no push is scanned in under about 5.5 ms. Everything
 above that floor scales with content, at roughly 64 MB/s per core.
 
 ## The optimisation this benchmark paid for
@@ -48,8 +49,8 @@ invisible to the unit tests:
 
 | | Before | After | |
 |---|---:|---:|---|
-| 200 files, 8 KB | 966 ms | 43 ms | **22×** |
-| 500 files, 16 KB | 3,087 ms | 170 ms | **18×** |
+| 200 files, 8 KB | 966 ms | 46 ms | **21×** |
+| 500 files, 16 KB | 3,087 ms | 176 ms | **18×** |
 | secrets `ScanContent` | 6.4 MB/s | 64 MB/s | **10×** |
 
 **Two `git` process spawns per changed file.** The secrets scanner called

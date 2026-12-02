@@ -154,21 +154,110 @@ func parseSignature(g string) SignatureState {
 	}
 }
 
+// emptyTree is the id of the empty tree object, which git always knows.
+const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
 // ChangedFiles lists the paths the push touches, with the blob id of the new
 // content so scanners can read a file version without checking out a worktree.
+//
+// For an update this is the net diff old..new. For a new ref it is the diff
+// against the point where the new history leaves history git already has
+// (see newRefChanges), not just the tip's own tree.
+//
+// It is the net result of the push; a blob that was added and removed within
+// the push does not appear. Use PushedBlobs to see every introduced blob.
 func ChangedFiles(ctx context.Context, repo Repo, oldRev, newRev string) ([]ChangedFile, error) {
-	args := []string{"diff-tree", "-r", "--no-commit-id", "--raw", "-z"}
 	if oldRev == "" || oldRev == ZeroOID {
-		args = append(args, "--root", newRev)
-	} else {
-		args = append(args, oldRev, newRev)
+		return newRefChanges(ctx, repo, newRev)
 	}
-
-	out, err := Run(ctx, repo, args...)
+	out, err := Run(ctx, repo, "diff-tree", "-r", "--no-commit-id", "--raw", "-z", oldRev, newRev)
 	if err != nil {
 		return nil, err
 	}
 	return parseRawDiff(out)
+}
+
+// newRefChanges diffs a new ref against the commits it branches from.
+//
+// Boundary commits are the already-known parents of the new history (found
+// with `--not --all`, which excludes every existing ref). Each is diffed
+// against newRev and the results are unioned by path; when the same path
+// appears more than once, the entry from the first boundary listed (the most
+// recent) wins. With no boundary the history is wholly new and the diff is
+// against the empty tree.
+func newRefChanges(ctx context.Context, repo Repo, newRev string) ([]ChangedFile, error) {
+	out, err := Run(ctx, repo, "rev-list", "--boundary", newRev, "--not", "--all")
+	if err != nil {
+		return nil, err
+	}
+	var bases []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "-") {
+			bases = append(bases, strings.TrimPrefix(line, "-"))
+		}
+	}
+	if len(bases) == 0 {
+		bases = []string{emptyTree}
+	}
+
+	var files []ChangedFile
+	seen := make(map[string]bool)
+	for _, base := range bases {
+		raw, err := Run(ctx, repo, "diff-tree", "-r", "--no-commit-id", "--raw", "-z", base, newRev)
+		if err != nil {
+			return nil, err
+		}
+		changed, err := parseRawDiff(raw)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range changed {
+			if !seen[f.Path] {
+				seen[f.Path] = true
+				files = append(files, f)
+			}
+		}
+	}
+	return files, nil
+}
+
+// PushedBlobs returns every blob this push introduces, exactly once, however
+// the history in between looks: a blob added in one commit and removed in the
+// next is still returned, because it is still in the objects being pushed.
+//
+// "Introduced" means reachable from newRev but not from oldRev or any
+// existing ref. This relies on refs not having moved yet, which holds in
+// pre-receive: the ref update only happens after the hook accepts the push,
+// and the quarantine repo carries the mirror's refs (quarantine.Begin).
+//
+// Each blob is reported with the first path git found it under and Status
+// "A". The blob filter still lets commits through, and they are the only
+// objects listed without a path, so path-less lines are skipped. A blob
+// reachable without any path (a bare tagged blob) is therefore not scanned.
+func PushedBlobs(ctx context.Context, repo Repo, oldRev, newRev string) ([]ChangedFile, error) {
+	args := []string{"rev-list", "--objects", "--filter=object:type=blob", newRev, "--not", "--all"}
+	if oldRev != "" && oldRev != ZeroOID {
+		args = append(args, "^"+oldRev)
+	}
+	out, err := Run(ctx, repo, args...)
+	if err != nil {
+		return nil, err
+	}
+
+	var blobs []ChangedFile
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(string(out), "\n") {
+		if line == "" {
+			continue
+		}
+		oid, path, hasPath := strings.Cut(line, " ")
+		if !hasPath || seen[oid] {
+			continue
+		}
+		seen[oid] = true
+		blobs = append(blobs, ChangedFile{Path: path, Status: "A", Blob: oid})
+	}
+	return blobs, nil
 }
 
 // parseRawDiff reads `diff-tree --raw -z` records, each of the shape

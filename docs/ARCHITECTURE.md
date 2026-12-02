@@ -36,7 +36,9 @@ Everything below exists to preserve that property.
       "<old> <new> <ref>" lines, one per updated ref
 
 7.  describe the push                          internal/gitutil
-      new commits (old..new) and changed files, with blob ids
+      new commits (old..new), the net changed files (a new ref is diffed
+      against its merge-base with existing refs), and every blob the push
+      introduces, so secrets in intermediate commits are scanned
 
 8.  run every scanner in parallel              internal/scanner
       bounded worker pool, deterministic result order
@@ -79,7 +81,7 @@ then synthesise a `report-status` rejection. It does not, for three reasons:
 | `internal/gateway` | the orchestrator and the terminal renderer |
 | `internal/quarantine` | mirrors and per-push bare repos |
 | `internal/hook` | pre-receive protocol, hook mode, socket server |
-| `internal/gitutil` | git plumbing: new commits, changed files, batched blob reads |
+| `internal/gitutil` | git plumbing: new commits, changed files, pushed blobs, batched blob reads |
 | `internal/scanner` | plugin interface and worker pool |
 | `internal/scanner/secrets` | patterns, entropy, verification interface |
 | `internal/scanner/deps` | OSV-backed dependency scanning, Go/npm/PyPI |
