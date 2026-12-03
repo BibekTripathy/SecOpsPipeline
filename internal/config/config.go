@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/BibekTripathy/SecOpsPipeline/internal/quarantine"
 	"gopkg.in/yaml.v3"
 )
 
@@ -231,10 +233,21 @@ func (c *Config) Validate() error {
 	if c.AdminListen != "" && c.AdminListen == c.Listen {
 		return fmt.Errorf("admin_listen must differ from listen, or /metrics is exposed to anyone who can push")
 	}
-	for name, repo := range c.Repos {
-		if repo.URL == "" {
+	names := make([]string, 0, len(c.Repos))
+	for name := range c.Repos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if strings.HasSuffix(name, ".git") {
+			return fmt.Errorf("repo %q: remove the .git suffix; the gateway strips it from the request path, so this key could never match a push", name)
+		}
+		if c.Repos[name].URL == "" {
 			return fmt.Errorf("repo %q: url is required", name)
 		}
+	}
+	if err := quarantine.CheckNames(names); err != nil {
+		return err
 	}
 	switch c.Log.Level {
 	case "", "debug", "info", "warn", "error":

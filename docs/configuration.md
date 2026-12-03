@@ -237,6 +237,19 @@ The key is the path developers push to:
 `http://gateway:8080/acme/api.git`. Names are limited to at most two
 identifier-like segments, so a crafted path cannot escape the quarantine root.
 
+Names that would map to the same quarantine directory are rejected at startup.
+Each repo gets one mirror directory named after the repo with every character
+outside `A-Za-z0-9_-` replaced by `_`, so `acme/api` and `acme_api` (or
+`a.b` and `a_b`) would share one mirror and mix their objects and refs. The
+gateway refuses to start and names both repos:
+
+```
+repos "acme/api" and "acme_api" would share the mirror directory "acme_api"; rename one
+```
+
+Keys must also not end in `.git`: the gateway strips that suffix from the
+request path, so such a key could never match a push.
+
 Per-repo `policy_file` and `baseline_file` override the global ones entirely —
 they are not merged. A repo with neither uses the global files.
 
@@ -254,6 +267,8 @@ pushes:
 - the deploy key exists and is not group-readable
 - a warning (not an error) when `ssh_key_path` is set without `known_hosts_path`
 - `admin_listen` differs from `listen`
+- repo names are unique once flattened to a mirror directory (`acme/api` and
+  `acme_api` collide), and no repo key ends in `.git`
 - `upstream.fetch_timeout` is positive and the `limits` values are not
   negative
 - `audit.anchor_interval` is not negative

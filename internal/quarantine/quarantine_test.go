@@ -5,6 +5,8 @@ import (
 	"net"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,5 +163,44 @@ func TestRefreshTimesOutAndReleasesLock(t *testing.T) {
 		}
 	case <-time.After(timeout + 5*time.Second):
 		t.Fatal("second Refresh blocked; lock not released")
+	}
+}
+
+func TestCheckNames(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"acme/api", "acme_api"},
+		{"a.b", "a_b"},
+		{"acme/api", "acme/api.git"},
+	} {
+		for _, names := range [][]string{{pair[0], pair[1]}, {pair[1], pair[0]}} {
+			err := CheckNames(names)
+			if err == nil {
+				t.Fatalf("CheckNames(%q) = nil, want collision error", names)
+			}
+			msg := err.Error()
+			for _, want := range []string{strconv.Quote(pair[0]), strconv.Quote(pair[1]), strconv.Quote(SafeName(pair[0])), "rename one"} {
+				if !strings.Contains(msg, want) {
+					t.Errorf("CheckNames(%q) = %q, missing %s", names, msg, want)
+				}
+			}
+		}
+	}
+	// Deterministic wording regardless of input order.
+	a := CheckNames([]string{"acme_api", "acme/api"})
+	want := `repos "acme/api" and "acme_api" would share the mirror directory "acme_api"; rename one`
+	if a == nil || a.Error() != want {
+		t.Errorf("got %v, want %q", a, want)
+	}
+}
+
+func TestCheckNamesNoCollision(t *testing.T) {
+	if err := CheckNames([]string{"acme/api", "acme/web", "other/api", "solo", "a.b-c"}); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	if err := CheckNames([]string{"x", "x"}); err != nil {
+		t.Errorf("same name twice is not a collision: %v", err)
+	}
+	if err := CheckNames(nil); err != nil {
+		t.Errorf("nil: %v", err)
 	}
 }

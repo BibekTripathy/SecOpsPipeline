@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -84,7 +85,7 @@ type Push struct {
 
 // MirrorPath returns the persistent mirror for a repo.
 func (m *Manager) MirrorPath(repo string) string {
-	return filepath.Join(m.root, "mirrors", safeName(repo)+".git")
+	return filepath.Join(m.root, "mirrors", SafeName(repo)+".git")
 }
 
 // EnsureMirror creates the upstream mirror for repo if it does not exist yet.
@@ -215,9 +216,11 @@ func newID() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// safeName flattens a repo name into a single path-safe segment, so a repo
-// called "../../etc" cannot escape the quarantine root.
-func safeName(repo string) string {
+// SafeName flattens a repo name into a single path-safe segment, so a repo
+// called "../../etc" cannot escape the quarantine root. It is the one
+// definition of the on-disk mirror directory name; the mapping is not
+// injective, so CheckNames rejects configured names that collide.
+func SafeName(repo string) string {
 	repo = strings.TrimSuffix(strings.Trim(repo, "/"), ".git")
 	var b strings.Builder
 	for _, r := range repo {
@@ -232,4 +235,21 @@ func safeName(repo string) string {
 		return "unnamed"
 	}
 	return b.String()
+}
+
+// CheckNames returns an error if two distinct repo names flatten to the same
+// mirror directory, which would mix their objects and refs. The result is
+// deterministic: names are sorted and the first colliding pair is reported.
+func CheckNames(names []string) error {
+	sorted := append([]string(nil), names...)
+	sort.Strings(sorted)
+	seen := make(map[string]string, len(sorted))
+	for _, n := range sorted {
+		dir := SafeName(n)
+		if prev, ok := seen[dir]; ok && prev != n {
+			return fmt.Errorf("repos %q and %q would share the mirror directory %q; rename one", prev, n, dir)
+		}
+		seen[dir] = n
+	}
+	return nil
 }

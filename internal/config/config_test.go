@@ -117,3 +117,28 @@ func TestAuditAnchorInterval(t *testing.T) {
 		t.Fatalf("negative interval: err = %v", err)
 	}
 }
+
+func TestValidateRejectsCollidingRepoNames(t *testing.T) {
+	cfg := Default()
+	cfg.Repos = map[string]Repo{
+		"acme/api": {URL: "git@example.com:acme/api.git"},
+		"acme_api": {URL: "git@example.com:acme_api.git"},
+	}
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("Validate accepted colliding repo names")
+	}
+	want := `repos "acme/api" and "acme_api" would share the mirror directory "acme_api"; rename one`
+	if !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want it to contain %q", err, want)
+	}
+}
+
+func TestValidateRejectsGitSuffixRepoKey(t *testing.T) {
+	cfg := Default()
+	cfg.Repos = map[string]Repo{"acme/api.git": {URL: "git@example.com:acme/api.git"}}
+	err := cfg.Validate()
+	if err == nil || !strings.Contains(err.Error(), ".git suffix") {
+		t.Errorf("error = %v, want .git suffix rejection", err)
+	}
+}
