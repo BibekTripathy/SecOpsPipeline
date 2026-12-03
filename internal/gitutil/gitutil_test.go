@@ -227,3 +227,50 @@ func TestPushedBlobsPureRenameIntroducesNothing(t *testing.T) {
 		t.Errorf("blobs = %+v, want none for a pure rename", got)
 	}
 }
+
+func TestReadPrefixKeepsTheStreamAligned(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("big.txt", strings.Repeat("a", 5000))
+	r.write("small.txt", "tail\n")
+	r.commit("c")
+	big := r.git("rev-parse", "HEAD:big.txt")
+	small := r.git("rev-parse", "HEAD:small.txt")
+
+	br, err := NewBlobReader(context.Background(), r.repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer br.Close()
+
+	got, size, err := br.ReadPrefix(big, 100)
+	if err != nil || size != 5000 || len(got) != 100 {
+		t.Fatalf("ReadPrefix = %d bytes, size %d, err %v; want 100 of 5000", len(got), size, err)
+	}
+	// The next read only works if the remainder of the first was drained.
+	got, size, err = br.ReadPrefix(small, 100)
+	if err != nil || string(got) != "tail\n" || size != 5 {
+		t.Fatalf("second read = %q size %d err %v", got, size, err)
+	}
+	// Zero means everything.
+	if got, _, _ = br.ReadPrefix(big, 0); len(got) != 5000 {
+		t.Errorf("unbounded read returned %d bytes", len(got))
+	}
+}
+
+func TestCommitMessageIsReadWhole(t *testing.T) {
+	r := newTestRepo(t)
+	msg := "subject\n\nbody with \x1f and \x1e separators\ncommit deadbeef"
+	r.write("f", "1")
+	hash := r.commit(msg)
+
+	raw, err := ReadCommit(context.Background(), r.repo, hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimRight(string(CommitMessage(raw)), "\n"); got != msg {
+		t.Errorf("message = %q, want %q", got, msg)
+	}
+	if CommitMessage([]byte("tree x\nauthor y")) != nil {
+		t.Error("an object with no message must yield nil")
+	}
+}

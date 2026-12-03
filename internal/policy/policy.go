@@ -9,6 +9,7 @@ package policy
 import (
 	"fmt"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
@@ -55,7 +56,83 @@ type Policy struct {
 	// scanner cannot become a silent bypass.
 	FailClosed bool `yaml:"fail_closed"`
 
+	// Secrets tunes how the secrets scanner treats files it cannot fully
+	// scan. Omitting it keeps the built-in behaviour.
+	Secrets SecretsPolicy `yaml:"secrets"`
+
 	Rules []Rule `yaml:"rules"`
+}
+
+// OnSkip is what a secrets.skipped finding does to the verdict.
+type OnSkip string
+
+const (
+	// OnSkipReport only reports the skip; the verdict is unchanged. This is
+	// the default, so a clean push that merely contains an image still
+	// releases.
+	OnSkipReport OnSkip = "report"
+	// OnSkipHold parks the push for review when any file was skipped.
+	OnSkipHold OnSkip = "hold"
+	// OnSkipBlock rejects the push when any file was skipped.
+	OnSkipBlock OnSkip = "block"
+)
+
+// maxFileBytesLimit caps secrets.max_file_bytes. The scanner holds up to
+// that much of each file in memory, so an unbounded value would let one
+// push exhaust the gateway.
+const maxFileBytesLimit = 64 << 20
+
+// SecretsPolicy is the policy file's `secrets:` section.
+//
+// Zero values mean "the scanner's default" (see secrets.DefaultMaxFileBytes
+// and secrets.DefaultSkipGlobs), which is why none of the fields is required.
+type SecretsPolicy struct {
+	// MaxFileBytes is how much of each file is scanned. A larger file is
+	// scanned up to this size and the rest is reported as skipped.
+	MaxFileBytes int64 `yaml:"max_file_bytes"`
+	// SkipGlobs are basename globs of files expected to be binary or
+	// generated. Matching one never exempts text content from scanning;
+	// it only labels a binary file's skip. Absent keeps the built-in list;
+	// an explicit empty list clears it.
+	SkipGlobs []string `yaml:"skip_globs"`
+	// OnSkip is report (default), hold or block.
+	OnSkip OnSkip `yaml:"on_skip"`
+}
+
+// skipRule is the implicit rule behind on_skip, evaluated with the file's
+// own rules so its reason shows up in the verdict explanation.
+func (s SecretsPolicy) skipRule() (Rule, bool) {
+	switch s.OnSkip {
+	case OnSkipHold:
+		return Rule{Name: "secrets-on-skip", Scanner: "secrets", RuleID: finding.RuleSecretsSkipped, Action: Hold}, true
+	case OnSkipBlock:
+		return Rule{Name: "secrets-on-skip", Scanner: "secrets", RuleID: finding.RuleSecretsSkipped, Action: Block}, true
+	}
+	return Rule{}, false
+}
+
+func (s *SecretsPolicy) validate() error {
+	if s.OnSkip == "" {
+		s.OnSkip = OnSkipReport
+	}
+	switch s.OnSkip {
+	case OnSkipReport, OnSkipHold, OnSkipBlock:
+	default:
+		return fmt.Errorf("secrets.on_skip: unknown value %q (want report, hold or block)", s.OnSkip)
+	}
+	if s.MaxFileBytes < 0 || s.MaxFileBytes > maxFileBytesLimit {
+		return fmt.Errorf("secrets.max_file_bytes: %d is outside 0..%d (0 means the default)",
+			s.MaxFileBytes, maxFileBytesLimit)
+	}
+	for _, g := range s.SkipGlobs {
+		if g == "" {
+			return fmt.Errorf("secrets.skip_globs: empty glob")
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("secrets.skip_globs: bad glob %q: %w", g, err)
+		}
+	}
+	return nil
 }
 
 // Rule matches findings and assigns a verdict. All set fields must match.
@@ -135,6 +212,9 @@ func (p *Policy) Validate() error {
 	if !p.Default.valid() {
 		return fmt.Errorf("default: unknown verdict %q", p.Default)
 	}
+	if err := p.Secrets.validate(); err != nil {
+		return err
+	}
 	if len(p.Rules) == 0 {
 		return fmt.Errorf("policy has no rules")
 	}
@@ -171,9 +251,14 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 			fmt.Sprintf("%d scanner(s) failed and policy is fail_closed", scannerErrors))
 	}
 
+	rules := p.Rules
+	if r, ok := p.Secrets.skipRule(); ok {
+		rules = append(append([]Rule(nil), rules...), r)
+	}
+
 	counted := map[string]int{}
 	for _, f := range findings {
-		for _, r := range p.Rules {
+		for _, r := range rules {
 			if !r.matches(f) {
 				continue
 			}
@@ -185,7 +270,7 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 		}
 	}
 
-	for _, r := range p.Rules {
+	for _, r := range rules {
 		if n := counted[r.Name]; n > 0 {
 			d.Reasons = append(d.Reasons,
 				fmt.Sprintf("rule %q -> %s (%d finding(s))", r.Name, r.Action, n))
@@ -195,6 +280,13 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 }
 
 func (r Rule) matches(f finding.Finding) bool {
+	// A skipped-content notice is not a credential. A broad rule such as
+	// "any finding from the secrets scanner -> block" must keep meaning
+	// "a secret was found", so only a rule that names secrets.skipped (or
+	// the on_skip setting) acts on one.
+	if f.RuleID == finding.RuleSecretsSkipped && (r.RuleID == "" || r.RuleID == "*") {
+		return false
+	}
 	if r.Scanner != "" && r.Scanner != "*" && r.Scanner != f.Scanner {
 		return false
 	}

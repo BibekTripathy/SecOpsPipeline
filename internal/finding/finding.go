@@ -96,3 +96,12 @@ func Max(fs []Finding) (Severity, bool) {
 	}
 	return max, true
 }
+
+// RuleSecretsSkipped is the rule id of the finding the secrets scanner emits
+// for content it did not (fully) scan. A scanner that silently skips a file
+// hands an attacker a hiding place, so every skip is reported instead.
+//
+// The policy engine and the metrics layer key on this id, which is why it
+// lives here rather than in the secrets package: neither should have to
+// import a scanner to name it.
+const RuleSecretsSkipped = "secrets.skipped"

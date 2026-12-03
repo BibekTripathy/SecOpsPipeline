@@ -129,3 +129,25 @@ func TestRendersForwardPendingGauge(t *testing.T) {
 		t.Errorf("missing gauge in:\n%s", out)
 	}
 }
+
+func TestRendersSkippedContent(t *testing.T) {
+	r := New()
+	r.ObserveSkipped("binary")
+	r.ObserveSkipped("binary")
+	r.ObserveSkipped("too-large")
+	r.ObserveSkipped("")
+
+	out := r.Render()
+	for _, want := range []string{
+		`gateway_scan_skipped_total{reason="binary"} 2`,
+		`gateway_scan_skipped_total{reason="too-large"} 1`,
+		// Present from the start, so an alert on the series never sees it
+		// appear for the first time.
+		`gateway_scan_skipped_total{reason="skipped-extension"} 0`,
+		`gateway_scan_skipped_total{reason="unknown"} 1`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

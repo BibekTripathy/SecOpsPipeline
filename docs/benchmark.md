@@ -74,6 +74,24 @@ new rule from quietly skipping one, and the
 [detection corpus](detection-report.md) confirms the end-to-end rate is
 unchanged at 100% with 0 false positives.
 
+## Cost of reporting skips and decoding base64
+
+Skip findings, commit-message scanning and base64 decoding were measured
+against the previous commit on one machine (Intel Xeon 2.3 GHz, 4 threads,
+`-count=3`, run alternately to cancel drift). The absolute figures differ from
+the tables above because the hardware does; the comparison is what matters.
+
+| Benchmark | Before | After |
+|---|---:|---:|
+| secrets `ScanContent` (64 KB source-like file) | 58-68 MB/s | 59-63 MB/s |
+| `Scan`, 200 files x 8 KB | 56-62 ms | 58-75 ms |
+| `Scan`, 50 files x 256 KB | 234-291 ms | 239-294 ms |
+
+Run to run noise on this machine is about 10%, and the two ranges overlap, so
+no regression is claimed and the baseline tables are unchanged. The extra
+work is one pass over each line to find base64-alphabet runs, plus
+decode-and-check only for runs of 24+ characters.
+
 ## Parallelism
 
 `BenchmarkScanWorkers` shows almost no difference between 1 and 8 workers.

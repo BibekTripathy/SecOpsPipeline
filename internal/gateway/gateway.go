@@ -278,6 +278,10 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 		}
 
 		target.Blobs = blobs
+		target.Secrets = &scanner.SecretsOptions{
+			MaxFileBytes: pol.Secrets.MaxFileBytes,
+			SkipGlobs:    pol.Secrets.SkipGlobs,
+		}
 		results := g.Scanners.Run(ctx, target, g.Config.Scan.Workers)
 		for _, r := range results {
 			g.observeScanner(r)
@@ -291,6 +295,9 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 		// are still logged and counted, so a growing baseline is visible
 		// rather than silent.
 		fs := scanner.Findings(results)
+		// Counted before the baseline: a waived skip is still a skip, and
+		// the metric exists so that skipped content stays visible.
+		g.observeSkipped(fs)
 		if g.Baselines != nil {
 			applied := g.Baselines.For(state.push.Repo).Apply(fs, time.Now())
 			if n := len(applied.Suppressed); n > 0 {
@@ -631,6 +638,17 @@ func (g *Gateway) observeFindings(fs []finding.Finding) {
 	}
 	for _, f := range fs {
 		g.Metrics.ObserveFinding(f.Scanner, f.Severity.String())
+	}
+}
+
+func (g *Gateway) observeSkipped(fs []finding.Finding) {
+	if g.Metrics == nil {
+		return
+	}
+	for _, f := range fs {
+		if f.RuleID == finding.RuleSecretsSkipped {
+			g.Metrics.ObserveSkipped(f.Metadata["reason"])
+		}
 	}
 }
 

@@ -96,6 +96,7 @@ func Build() []Case {
 	g := generator{r: rand.New(rand.NewSource(Seed))}
 	cases := positives(g)
 	cases = append(cases, morePositives(g)...)
+	cases = append(cases, evasionPositives()...)
 	return append(cases, negatives(g)...)
 }
 

@@ -29,6 +29,13 @@ type pushFixture struct {
 // the same property gateway.describe relies on.
 func buildPushFixture(t *testing.T, cases []Case) *pushFixture {
 	t.Helper()
+	return buildPushFixtureMsg(t, cases, "unrelated tip")
+}
+
+// buildPushFixtureMsg is buildPushFixture with the tip commit's message
+// chosen by the caller, for tests that put the credential in the message.
+func buildPushFixtureMsg(t *testing.T, cases []Case, tipMessage string) *pushFixture {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
@@ -98,7 +105,7 @@ func buildPushFixture(t *testing.T, cases []Case) *pushFixture {
 	}
 	write("docs/notes.txt", "nothing to see here\n")
 	git("add", "-A")
-	git("commit", "--quiet", "-m", "unrelated tip")
+	git("commit", "--quiet", "-m", tipMessage)
 	newRev := git("rev-parse", "HEAD")
 
 	// In pre-receive no ref points at the pushed commits yet, and
@@ -202,8 +209,8 @@ func TestDetectionThroughPush(t *testing.T) {
 	// Negatives: the push path must not add findings ScanContent does not.
 	var extra int
 	for _, c := range Negatives() {
-		viaPush := byBlob[fx.oid[c.Name]]
-		if len(viaPush) > len(scanCase(t, s, c)) {
+		viaPush := detections(byBlob[fx.oid[c.Name]])
+		if len(viaPush) > len(detections(scanCase(t, s, c))) {
 			extra++
 			for _, f := range viaPush {
 				t.Logf("  EXTRA FINDING via push %-34s %-24s line %d", c.Name, f.RuleID, f.Line)

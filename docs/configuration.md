@@ -36,7 +36,7 @@ log:
 | `listen` | `127.0.0.1:8080` | The push endpoint. Put TLS in front of it. |
 | `admin_listen` | `127.0.0.1:9090` | Operational endpoints. Empty disables them. |
 | `data_dir` | `./data` | Everything stateful lives here. |
-| `policy_file` | *(built-in default)* | See [policy](policy.md). |
+| `policy_file` | *(built-in default)* | See [policy](policy.md). Its `secrets:` section sets the scan size limit, skip globs and what a skipped file does to the verdict. |
 | `baseline_file` | *(none)* | See [baselines](policy.md#baselines). |
 | `hold_expiry` | `168h` | Zero disables automatic expiry. |
 
@@ -227,7 +227,8 @@ Everything checkable is validated when the gateway starts, not when someone
 pushes:
 
 - the policy file and every per-repo policy parse and are internally
-  consistent
+  consistent, including the `secrets:` section (`on_skip`, `max_file_bytes`,
+  `skip_globs`)
 - every baseline parses, and no entry matches everything
 - the deploy key exists and is not group-readable
 - `admin_listen` differs from `listen`

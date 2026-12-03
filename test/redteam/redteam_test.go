@@ -33,12 +33,25 @@ const (
 // It calls the scanner's content path directly rather than going through a
 // git repository: the corpus measures detection, and the e2e suite already
 // covers the plumbing that gets content to the scanner.
+//
+// A name on the skip list no longer exempts a case: the scanner reads text
+// under any name, so the corpus must too.
 func scanCase(t *testing.T, s *secrets.Scanner, c Case) []finding.Finding {
 	t.Helper()
-	if s.SkipPath(c.Path) {
-		return nil
-	}
 	return s.ScanContent(context.Background(), c.Path, []byte(c.Content))
+}
+
+// detections drops secrets.skipped notices. They report content that was
+// not scanned; they are not credential findings, so they are neither
+// detections nor false positives. The evasion tests assert on them directly.
+func detections(fs []finding.Finding) []finding.Finding {
+	var out []finding.Finding
+	for _, f := range fs {
+		if f.RuleID != finding.RuleSecretsSkipped {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 // TestCorpusIsLargeEnough guards the corpus itself. The project claims a
@@ -117,7 +130,7 @@ func TestFalsePositiveRate(t *testing.T) {
 	var falsePositives int
 	negatives := Negatives()
 	for _, c := range negatives {
-		found := scanCase(t, s, c)
+		found := detections(scanCase(t, s, c))
 		if len(found) == 0 {
 			continue
 		}
@@ -208,7 +221,7 @@ func TestReportFile(t *testing.T) {
 	}
 	negatives := Negatives()
 	for _, c := range negatives {
-		if len(scanCase(t, s, c)) > 0 {
+		if len(detections(scanCase(t, s, c))) > 0 {
 			falsePositives++
 		}
 	}

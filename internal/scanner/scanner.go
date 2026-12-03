@@ -42,6 +42,24 @@ type Target struct {
 	// by every plugin. When nil, ReadFile falls back to a process per
 	// read, which is correct but much slower; the gateway always sets it.
 	Blobs *gitutil.BlobReader
+
+	// Secrets tunes the secrets scanner for this push, resolved by the
+	// gateway from the repository's policy. Nil means the scanner's own
+	// defaults.
+	Secrets *SecretsOptions
+}
+
+// SecretsOptions is the per-repository tuning the secrets scanner accepts.
+// A zero field means "use the scanner's default", so a policy that sets
+// nothing changes nothing.
+type SecretsOptions struct {
+	// MaxFileBytes is how much of one file is scanned; the rest is
+	// reported as skipped rather than dropped silently.
+	MaxFileBytes int64
+	// SkipGlobs are basename globs of files that are expected to be
+	// binary. They no longer exempt text content; see secrets.Scanner.
+	// Nil means the built-in list, empty non-nil means none.
+	SkipGlobs []string
 }
 
 // ReadFile returns a changed file's new content, or nil when the file was
@@ -82,6 +100,61 @@ func (t *Target) ReadFile(ctx context.Context, f gitutil.ChangedFile, maxBytes i
 		return nil, fmt.Errorf("read %s: %w", f.Path, err)
 	}
 	return content, nil
+}
+
+// ReadFilePrefix returns the first maxBytes of a changed file's new content
+// and the file's full size. Unlike ReadFile it never discards an oversized
+// file: the caller sees the prefix and can tell from size that it was cut.
+// A maxBytes of zero or less reads everything. Content is nil for a deleted
+// file.
+func (t *Target) ReadFilePrefix(ctx context.Context, f gitutil.ChangedFile, maxBytes int64) ([]byte, int64, error) {
+	if f.Blob == "" {
+		return nil, 0, nil
+	}
+	if t.Blobs != nil {
+		content, size, err := t.Blobs.ReadPrefix(f.Blob, maxBytes)
+		if err != nil {
+			return nil, 0, fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		return content, size, nil
+	}
+
+	// Fallback for hand-built targets: reads the whole blob and cuts it.
+	// Production always sets Blobs, so memory use is bounded there.
+	content, err := gitutil.ReadBlob(ctx, t.Git, f.Blob)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	size := int64(len(content))
+	if maxBytes > 0 && size > maxBytes {
+		content = content[:maxBytes]
+	}
+	return content, size, nil
+}
+
+// ReadCommitMessage returns the message of one of the push's commits, cut to
+// maxBytes, and its full length.
+func (t *Target) ReadCommitMessage(ctx context.Context, hash string, maxBytes int64) ([]byte, int64, error) {
+	var (
+		raw []byte
+		err error
+	)
+	if t.Blobs != nil {
+		// The batch reader serves any object type. Read the commit whole:
+		// git has no way to ask for just the message.
+		raw, _, err = t.Blobs.ReadPrefix(hash, 0)
+	} else {
+		raw, err = gitutil.ReadCommit(ctx, t.Git, hash)
+	}
+	if err != nil {
+		return nil, 0, fmt.Errorf("read commit %s: %w", hash, err)
+	}
+	msg := gitutil.CommitMessage(raw)
+	size := int64(len(msg))
+	if maxBytes > 0 && size > maxBytes {
+		msg = msg[:maxBytes]
+	}
+	return msg, size, nil
 }
 
 // Scanner is one detection plugin. Implementations must be safe for concurrent

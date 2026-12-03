@@ -4,43 +4,95 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner"
 )
 
+// Skip reasons, used as the `reason` metadata of a secrets.skipped finding
+// and as the label of gateway_scan_skipped_total.
+const (
+	// ReasonBinary: a NUL byte in the first 8000 bytes, git's own test.
+	ReasonBinary = "binary"
+	// ReasonTooLarge: the file exceeds the size limit. Only its first
+	// MaxFileBytes were scanned.
+	ReasonTooLarge = "too-large"
+	// ReasonExtension: binary content under a name on the skip list
+	// (*.png, *.pdf, ...), i.e. a skip that the file name explains.
+	ReasonExtension = "skipped-extension"
+)
+
+// Reasons lists every skip reason, so metrics can publish all series from
+// the start.
+var Reasons = []string{ReasonBinary, ReasonTooLarge, ReasonExtension}
+
 // Scanner implements scanner.Scanner for committed credentials.
+//
+// The scanner never skips content silently. Binary files and files cut at
+// the size limit produce a secrets.skipped finding, because every quiet
+// exemption is somewhere an attacker can hide a secret: name a text file
+// x.png, put a NUL byte first, or pad it past the limit.
 type Scanner struct {
 	Rules []Rule
 	// Verifier checks whether a matched credential is live. Nil disables
 	// verification, and every pattern match is reported unverified.
 	Verifier Verifier
-	// MaxFileBytes skips files larger than this. Generated bundles and
+	// MaxFileBytes is how much of a file is scanned. Generated bundles and
 	// vendored blobs are the main source of false positives and of scan
-	// time, and a credential is rarely in a 10MB file.
+	// time, so a credential is rarely worth looking for deep in a 10MB
+	// file -- but the rest is reported, not ignored. Overridden per push
+	// by Target.Secrets.
 	MaxFileBytes int64
-	// SkipPaths are glob patterns excluded from scanning.
+	// SkipPaths are basename globs of files expected to be binary or
+	// generated. Matching one no longer exempts a file: text content is
+	// still scanned, and only binary content is reported under
+	// ReasonExtension. Overridden per push by Target.Secrets.
 	SkipPaths []string
 }
+
+// DefaultMaxFileBytes is the default per-file scan limit.
+const DefaultMaxFileBytes = 1 << 20
+
+// DefaultSkipGlobs is the built-in list of names expected to be binary or
+// generated.
+var DefaultSkipGlobs = []string{"*.min.js", "*.lock", "go.sum", "*.pdf", "*.png", "*.jpg"}
 
 // New returns a scanner with the built-in rules and sensible limits.
 func New(v Verifier) *Scanner {
 	return &Scanner{
 		Rules:        DefaultRules,
 		Verifier:     v,
-		MaxFileBytes: 1 << 20,
-		SkipPaths:    []string{"*.min.js", "*.lock", "go.sum", "*.pdf", "*.png", "*.jpg"},
+		MaxFileBytes: DefaultMaxFileBytes,
+		SkipPaths:    DefaultSkipGlobs,
 	}
 }
 
 func (s *Scanner) Name() string { return "secrets" }
 
-// Scan reads each changed file's new content out of the quarantine repo and
-// applies the rule set line by line.
+// limits resolves the size limit and skip globs for one push: the policy's
+// values where set, the scanner's own otherwise.
+func (s *Scanner) limits(t *scanner.Target) (int64, []string) {
+	max, globs := s.MaxFileBytes, s.SkipPaths
+	if o := t.Secrets; o != nil {
+		if o.MaxFileBytes > 0 {
+			max = o.MaxFileBytes
+		}
+		if o.SkipGlobs != nil {
+			globs = o.SkipGlobs
+		}
+	}
+	return max, globs
+}
+
+// Scan reads each new file out of the quarantine repo and applies the rule
+// set line by line, then does the same for each new commit's message.
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
 	var out []finding.Finding
+	max, globs := s.limits(t)
 
 	// Every blob the push introduces, so a secret added and later removed
 	// within the push is still caught. Hand-built targets may only set Files.
@@ -50,92 +102,198 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 	}
 
 	for _, f := range files {
-		if f.Blob == "" || s.SkipPath(f.Path) {
-			continue
+		if f.Blob == "" {
+			continue // deleted
 		}
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
 
-		content, err := t.ReadFile(ctx, f, s.MaxFileBytes)
+		content, size, err := t.ReadFilePrefix(ctx, f, max)
 		if err != nil {
 			return out, err
 		}
-		if content == nil {
-			continue // deleted, or over the size limit
+		out = append(out, s.scanFile(ctx, f.Path, "", content, size, max, globs)...)
+	}
+
+	// A commit message is free text that the author controls and that
+	// travels with the push, so it is as good a place to hide a pasted
+	// token as any file. Findings are attributed to the commit.
+	for _, c := range t.Commits {
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
-		out = append(out, s.ScanContent(ctx, f.Path, content)...)
+		msg, size, err := t.ReadCommitMessage(ctx, c.Hash, max)
+		if err != nil {
+			return out, err
+		}
+		out = append(out, s.scanText(ctx, "commit:"+c.Hash, c.Hash, msg, size, max)...)
 	}
 	return out, nil
 }
 
-// ScanContent applies the rule set to one file's contents.
+// ScanContent applies the rule set to one file's contents, with the
+// scanner's own limits.
 //
 // It is exported so the red-team corpus can measure detection directly,
 // without standing up a git repository for each of its cases.
 func (s *Scanner) ScanContent(ctx context.Context, filePath string, content []byte) []finding.Finding {
-	if isBinary(content) {
-		return nil
+	size := int64(len(content))
+	if s.MaxFileBytes > 0 && size > s.MaxFileBytes {
+		content = content[:s.MaxFileBytes]
 	}
+	return s.scanFile(ctx, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
+}
 
+// ScanFile is ScanContent for a caller that read only a prefix of the file:
+// content is what was read and size the file's true length, so the cut is
+// reported as a skip. The local `scan` command uses it.
+func (s *Scanner) ScanFile(ctx context.Context, filePath string, content []byte, size int64) []finding.Finding {
+	return s.scanFile(ctx, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
+}
+
+// scanFile decides what a file gets: content is the (possibly cut) prefix
+// and size the file's true length.
+//
+// The one rule is that nothing is dropped without a finding saying so.
+// Binary content is not scanned, because a pattern scan of compressed bytes
+// is noise, but it is reported -- and the name on the skip list only
+// changes the reason given, never whether text is scanned.
+func (s *Scanner) scanFile(ctx context.Context, filePath, commit string, content []byte, size, max int64, globs []string) []finding.Finding {
+	if isBinary(content) {
+		reason := ReasonBinary
+		if matchesGlob(globs, filePath) {
+			reason = ReasonExtension
+		}
+		return []finding.Finding{skipped(filePath, commit, reason, size, max)}
+	}
+	return s.scanText(ctx, filePath, commit, content, size, max)
+}
+
+// scanText scans text and, when it was cut at max, reports the cut.
+func (s *Scanner) scanText(ctx context.Context, filePath, commit string, content []byte, size, max int64) []finding.Finding {
 	var out []finding.Finding
+	if size > int64(len(content)) {
+		out = append(out, skipped(filePath, commit, ReasonTooLarge, size, max))
+	}
+	return append(out, s.matchLines(ctx, filePath, commit, content)...)
+}
+
+// skipped builds the finding that makes a skip visible. Low severity keeps
+// ordinary binaries (images, fonts) from blocking by default; a policy can
+// escalate it with secrets.on_skip or a rule on rule_id secrets.skipped.
+func skipped(filePath, commit, reason string, size, max int64) finding.Finding {
+	msg := ""
+	switch reason {
+	case ReasonBinary:
+		msg = "binary content (NUL byte in the first 8000 bytes) was not scanned for secrets"
+	case ReasonExtension:
+		msg = "binary content in a file on the skip list was not scanned for secrets"
+	case ReasonTooLarge:
+		msg = fmt.Sprintf("%d bytes exceeds the %d byte limit; only the first %d bytes were scanned for secrets", size, max, max)
+	}
+	return finding.Finding{
+		RuleID:   finding.RuleSecretsSkipped,
+		Severity: finding.SeverityLow,
+		Message:  msg,
+		Commit:   commit,
+		File:     filePath,
+		Metadata: map[string]string{
+			"reason": reason,
+			"size":   strconv.FormatInt(size, 10),
+		},
+	}
+}
+
+// matchLines applies the rules to every line of text, and to base64 blobs
+// found within a line.
+func (s *Scanner) matchLines(ctx context.Context, filePath, commit string, content []byte) []finding.Finding {
+	m := &matcher{s: s, ctx: ctx, file: filePath, commit: commit}
 
 	sc := bufio.NewScanner(bytes.NewReader(content))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	// A line can be as long as the file. The default 1MiB cap would end
+	// the scan silently at the first longer line -- the same hiding place
+	// as the size limit -- so the cap is the content itself.
+	sc.Buffer(make([]byte, 0, 64*1024), len(content)+1)
+
+	for lineNo := 1; sc.Scan(); lineNo++ {
+		line := sc.Text()
+		m.line(line, lineNo, "")
+		m.encoded(line, lineNo)
+	}
+	return m.out
+}
+
+// matcher carries the per-file state of a scan: the output and the buffers
+// reused across lines.
+type matcher struct {
+	s      *Scanner
+	ctx    context.Context
+	file   string
+	commit string
+	out    []finding.Finding
 
 	// lower is reused across lines so the prefilter allocates nothing.
 	// Most lines of most files match no rule, and the prefilter is what
 	// keeps the common case from paying for ten regex passes.
-	var lower []byte
+	lower []byte
+	// src and decoded are the reused base64 input and output buffers.
+	src, decoded []byte
+}
 
-	for lineNo := 1; sc.Scan(); lineNo++ {
-		line := sc.Text()
-		lower = appendLower(lower[:0], line)
+// line applies every rule to one line. encoding is "" for text as written
+// and names the transform when the line came out of a decoder.
+func (m *matcher) line(line string, lineNo int, encoding string) {
+	m.lower = appendLower(m.lower[:0], line)
 
-		for _, rule := range s.Rules {
-			if !rule.mayMatch(lower) {
-				continue
-			}
-			m := rule.Pattern.FindStringSubmatch(line)
-			if m == nil || len(m) < 2 {
-				continue
-			}
-			secret := m[1]
-
-			sev := finding.SeverityMedium
-			meta := map[string]string{"rule": rule.Description, "layer": "pattern"}
-
-			// Verification is what separates a live credential from an
-			// example in a README. Only a verified hit is severe enough to
-			// block by default.
-			if rule.Verifiable && s.Verifier != nil {
-				switch s.Verifier.Verify(ctx, rule.ID, secret) {
-				case Live:
-					sev = finding.SeverityCritical
-					meta["verified"] = "live"
-				case Dead:
-					sev = finding.SeverityLow
-					meta["verified"] = "dead"
-				default:
-					meta["verified"] = "unknown"
-				}
-			} else if IsHighEntropy(secret) {
-				sev = finding.SeverityHigh
-				meta["layer"] = "pattern+entropy"
-			}
-
-			out = append(out, finding.Finding{
-				RuleID:   rule.ID,
-				Severity: sev,
-				Message:  rule.Description + " committed",
-				File:     filePath,
-				Line:     lineNo,
-				Redacted: Redact(secret),
-				Metadata: meta,
-			})
+	for _, rule := range m.s.Rules {
+		if !rule.mayMatch(m.lower) {
+			continue
 		}
+		match := rule.Pattern.FindStringSubmatch(line)
+		if match == nil || len(match) < 2 {
+			continue
+		}
+		secret := match[1]
+
+		sev := finding.SeverityMedium
+		meta := map[string]string{"rule": rule.Description, "layer": "pattern"}
+		msg := rule.Description + " committed"
+		if encoding != "" {
+			meta["encoding"] = encoding
+			msg += " (" + encoding + "-encoded)"
+		}
+
+		// Verification is what separates a live credential from an
+		// example in a README. Only a verified hit is severe enough to
+		// block by default.
+		if rule.Verifiable && m.s.Verifier != nil {
+			switch m.s.Verifier.Verify(m.ctx, rule.ID, secret) {
+			case Live:
+				sev = finding.SeverityCritical
+				meta["verified"] = "live"
+			case Dead:
+				sev = finding.SeverityLow
+				meta["verified"] = "dead"
+			default:
+				meta["verified"] = "unknown"
+			}
+		} else if IsHighEntropy(secret) {
+			sev = finding.SeverityHigh
+			meta["layer"] = "pattern+entropy"
+		}
+
+		m.out = append(m.out, finding.Finding{
+			RuleID:   rule.ID,
+			Severity: sev,
+			Message:  msg,
+			Commit:   m.commit,
+			File:     m.file,
+			Line:     lineNo,
+			Redacted: Redact(secret),
+			Metadata: meta,
+		})
 	}
-	return out
 }
 
 // appendLower appends the ASCII-lowercased form of s to dst.
@@ -154,12 +312,15 @@ func appendLower(dst []byte, s string) []byte {
 	return dst
 }
 
-// SkipPath reports whether a path is excluded from scanning. Generated
-// bundles and lockfiles are the main source of both false positives and
-// scan time.
-func (s *Scanner) SkipPath(p string) bool {
+// SkipPath reports whether a path's name is on the skip list. Being on the
+// list no longer keeps a file from being scanned; it only explains why a
+// binary file was not (ReasonExtension).
+func (s *Scanner) SkipPath(p string) bool { return matchesGlob(s.SkipPaths, p) }
+
+// matchesGlob matches basename globs against the base of a path.
+func matchesGlob(globs []string, p string) bool {
 	base := path.Base(p)
-	for _, pattern := range s.SkipPaths {
+	for _, pattern := range globs {
 		if ok, _ := path.Match(pattern, base); ok {
 			return true
 		}

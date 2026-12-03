@@ -95,3 +95,30 @@
   before the torn line is written.
 - Fix: the helper opens with `O_CREATE`. No assertion changed; the recovery
   code was not at fault.
+
+## TestFalsePositiveRate (test/redteam/redteam_test.go), after making scanner skips visible
+- Error: `FALSE POSITIVE binary-like-content secrets.skipped line 0`; 1 false
+  positive, want 0.
+- Suspected cause: the test's premise, not the code. The negative case
+  `binary-like-content` expected no findings at all, but every skipped file
+  must now produce a `secrets.skipped` notice so that skipped content is
+  visible. A skip notice reports content that was not scanned; it is not a
+  credential detection, so it is not a false positive.
+- Fix: the test was changed, and this is stated explicitly as required: a
+  `detections()` helper excludes `secrets.skipped` from detection and
+  false-positive counts (also in `TestReportFile` and the push-path test). No
+  threshold changed and no case was removed. A new test,
+  `TestBinaryLookAlikeIsReportedNotDetected`, asserts that this case yields
+  exactly one `binary` skip notice and no detection, so the behaviour is still
+  pinned.
+
+## TestEvasionNULPrefixedFile and two more (test/redteam/evasion_test.go), first run
+- Error: the `on_skip: hold` / `block` verdict assertions failed in
+  `TestEvasionNULPrefixedFile`,
+  `TestEvasionLateOnlyKeyIsVisibleAndPolicyCanBlockIt` and
+  `TestEvasionCommitMessage`.
+- Suspected cause: a bug in the new test helper. Calling the scanner's `Scan`
+  directly skipped the `Scanner="secrets"` stamp the scanner pool adds, so
+  policy rules scoped to `scanner: secrets` never matched.
+- Fix: the helper `verdictFor` stamps the scanner as the pool does. No
+  production code or assertion changed.

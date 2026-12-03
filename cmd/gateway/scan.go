@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -60,7 +61,7 @@ func runScan(args []string) error {
 		}
 	}
 
-	findings, scanned, err := scanPaths(paths)
+	findings, scanned, err := scanPaths(paths, pol.Secrets)
 	if err != nil {
 		return err
 	}
@@ -106,8 +107,15 @@ func runScan(args []string) error {
 
 // scanPaths walks the given paths and runs the filesystem-capable
 // scanners over each file.
-func scanPaths(paths []string) ([]finding.Finding, int, error) {
+func scanPaths(paths []string, sp policy.SecretsPolicy) ([]finding.Finding, int, error) {
 	secretsScanner := secrets.New(nil)
+	// The same knobs the gateway reads from the repository's policy.
+	if sp.MaxFileBytes > 0 {
+		secretsScanner.MaxFileBytes = sp.MaxFileBytes
+	}
+	if sp.SkipGlobs != nil {
+		secretsScanner.SkipPaths = sp.SkipGlobs
+	}
 	iacScanner := iac.New()
 	ctx := context.Background()
 
@@ -130,7 +138,7 @@ func scanPaths(paths []string) ([]finding.Finding, int, error) {
 			}
 
 			info, err := d.Info()
-			if err != nil || info.Size() > 1<<20 {
+			if err != nil {
 				return nil
 			}
 
@@ -139,16 +147,16 @@ func scanPaths(paths []string) ([]finding.Finding, int, error) {
 				rel = r
 			}
 
-			content, err := os.ReadFile(path)
+			// Read no more than the secrets scanner will look at; it
+			// reports the rest as skipped instead of ignoring the file.
+			content, err := readPrefix(path, secretsScanner.MaxFileBytes)
 			if err != nil {
 				return nil
 			}
 			scanned++
 
-			if !secretsScanner.SkipPath(rel) {
-				out = append(out, stamp(secretsScanner.ScanContent(ctx, rel, content), "secrets")...)
-			}
-			if kind, ok := iac.KindOf(rel); ok {
+			out = append(out, stamp(secretsScanner.ScanFile(ctx, rel, content, info.Size()), "secrets")...)
+			if kind, ok := iac.KindOf(rel); ok && info.Size() <= 1<<20 {
 				out = append(out, stamp(iacScanner.ScanContent(rel, kind, content), "iac")...)
 			}
 			return nil
@@ -158,6 +166,16 @@ func scanPaths(paths []string) ([]finding.Finding, int, error) {
 		}
 	}
 	return out, scanned, nil
+}
+
+// readPrefix reads at most max bytes of a file.
+func readPrefix(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, max))
 }
 
 // stamp sets the scanner name, which the worker pool would normally do.

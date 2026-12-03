@@ -29,6 +29,7 @@ type Registry struct {
 	scannerErrors map[string]uint64 // scanner -> count
 	findings      map[string]uint64 // scanner|severity -> count
 	suppressed    uint64
+	skipped       map[string]uint64 // reason -> count
 	forwards      map[string]uint64 // result -> count
 	heldPending   func() int
 	forwardQueue  func() int
@@ -45,6 +46,7 @@ func New() *Registry {
 		pushesTotal:   map[string]uint64{},
 		scannerErrors: map[string]uint64{},
 		findings:      map[string]uint64{},
+		skipped:       map[string]uint64{"binary": 0, "too-large": 0, "skipped-extension": 0},
 		forwards:      map[string]uint64{"ok": 0, "failed": 0, "abandoned": 0},
 		scannerTime:   map[string]float64{},
 		scanCounts:    make([]uint64, len(Buckets)+1),
@@ -102,6 +104,19 @@ func (r *Registry) ObserveSuppressed(n int) {
 	r.suppressed += uint64(n)
 }
 
+// ObserveSkipped records one file (or commit message) the secrets scanner
+// did not fully scan, by reason: "binary", "too-large" or
+// "skipped-extension". A skip is the place a secret can hide, so the rate
+// is worth alerting on.
+func (r *Registry) ObserveSkipped(reason string) {
+	if reason == "" {
+		reason = "unknown"
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.skipped[reason]++
+}
+
 // ObserveForward records the outcome of forwarding one ref upstream:
 // "ok", "failed" (will be retried) or "abandoned" (will not).
 func (r *Registry) ObserveForward(result string) {
@@ -154,6 +169,11 @@ func (r *Registry) Render() string {
 
 	writeHeader(&b, "gateway_findings_suppressed_total", "counter", "Findings waived by the baseline.")
 	fmt.Fprintf(&b, "gateway_findings_suppressed_total %d\n", r.suppressed)
+
+	writeHeader(&b, "gateway_scan_skipped_total", "counter", "Content the secrets scanner did not fully scan, by reason.")
+	for _, reason := range sortedKeys(r.skipped) {
+		fmt.Fprintf(&b, "gateway_scan_skipped_total{reason=%q} %d\n", reason, r.skipped[reason])
+	}
 
 	writeHeader(&b, "gateway_scanner_errors_total", "counter", "Scanner plugin failures.")
 	for _, name := range sortedKeys(r.scannerErrors) {

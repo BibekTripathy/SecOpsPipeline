@@ -5,6 +5,7 @@ policy decision, and it differs between repositories — which is why the two
 are separate.
 
 - [Policy](#policy)
+- [Secrets settings](#secrets-settings)
 - [How rules are evaluated](#how-rules-are-evaluated)
 - [The three verdicts](#the-three-verdicts)
 - [fail_closed](#fail_closed)
@@ -72,6 +73,53 @@ path_glob: "*_test.go"        # any test file, at any depth
 path_glob: "**/testdata/**"   # anything under any testdata directory
 path_glob: "infra/*.tf"       # Terraform directly under infra/
 ```
+
+---
+
+## Secrets settings
+
+An optional top-level `secrets:` section tunes how the secrets scanner treats
+files it cannot fully scan. Every field is optional, and omitting the section
+keeps today's behaviour.
+
+```yaml
+secrets:
+  max_file_bytes: 4194304
+  skip_globs: ["*.png", "*.woff2"]
+  on_skip: hold
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `max_file_bytes` | `1048576` (1 MiB) | How much of each file is scanned. The first `max_file_bytes` are scanned and the rest is reported as skipped (`too-large`). `0` means the default; the maximum is 64 MiB, because the scanner holds that much of a file in memory. |
+| `skip_globs` | `*.min.js`, `*.lock`, `go.sum`, `*.pdf`, `*.png`, `*.jpg` | Basename globs of files expected to be binary. Matching one **never exempts text** from scanning; it only labels a binary file's skip as `skipped-extension`. Absent keeps the built-in list; an explicit `[]` clears it. |
+| `on_skip` | `report` | What a skipped file does to the verdict: `report` leaves it alone, `hold` parks the push, `block` rejects it. |
+
+All three are checked when the policy is loaded: an unknown `on_skip`, a
+negative or oversized `max_file_bytes`, an empty or malformed glob, or a
+misspelt field name fails with an error naming the field.
+
+Every skip is a `secrets.skipped` finding (`low` severity, with `reason`
+metadata of `binary`, `too-large` or `skipped-extension`) and counts toward
+`gateway_scan_skipped_total{reason="…"}`; see
+[scanners](scanners.md#skipped-content-is-reported-never-silent). `on_skip`
+is shorthand for a rule that matches that finding. This is equivalent to
+`on_skip: hold`, and lets you scope it:
+
+```yaml
+rules:
+  - name: skipped-in-src
+    scanner: secrets
+    rule_id: secrets.skipped
+    path_glob: "src/**"
+    action: hold
+```
+
+**A skip is not a secret, so broad rules do not match it.** A rule that sets
+no `rule_id` (or `*`), such as `scanner: secrets` with `action: block`, keeps
+meaning "a credential was found" and ignores `secrets.skipped`. Only a rule
+that names `secrets.skipped` (or `secrets.*`) acts on it. This is what keeps
+the verdict for a clean push that contains an image unchanged.
 
 ---
 

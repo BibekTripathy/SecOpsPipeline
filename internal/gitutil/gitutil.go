@@ -311,3 +311,23 @@ func BlobSize(ctx context.Context, repo Repo, blob string) (int64, error) {
 	}
 	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
 }
+
+// ReadCommit returns a commit object's raw bytes: headers, a blank line,
+// then the message. Use CommitMessage to split them.
+func ReadCommit(ctx context.Context, repo Repo, hash string) ([]byte, error) {
+	return Run(ctx, repo, "cat-file", "commit", hash)
+}
+
+// CommitMessage returns the message part of a raw commit object.
+//
+// Reading the raw object is deliberate: the message is length-delimited
+// there, whereas `git log --format=%B` has to be framed with separator
+// bytes that a commit message is free to contain.
+func CommitMessage(raw []byte) []byte {
+	// Headers end at the first empty line. A signature header continues
+	// over lines that start with a space, never an empty one.
+	if i := bytes.Index(raw, []byte("\n\n")); i >= 0 {
+		return raw[i+2:]
+	}
+	return nil
+}

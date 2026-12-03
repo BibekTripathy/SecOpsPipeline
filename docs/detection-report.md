@@ -4,8 +4,8 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 
 | Metric | Value |
 |---|---|
-| Planted secrets | 56 |
-| Detected | 56 |
+| Planted secrets | 61 |
+| Detected | 61 |
 | **Detection rate** | **100.0%** |
 | Look-alike files | 27 |
 | False positives | 0 |
@@ -14,7 +14,7 @@ Corpus seed `20261026`. Regenerate with `make redteam`.
 
 | Rule | Detected | Planted |
 |---|---|---|
-| aws-access-key-id | 13 | 13 |
+| aws-access-key-id | 18 | 18 |
 | aws-secret-access-key | 3 | 3 |
 | gateway-token | 1 | 1 |
 | generic-assigned-secret | 8 | 8 |
@@ -52,11 +52,45 @@ or quarantine repo.
 
 | Path | Detected | Rate |
 |---|---|---|
-| `ScanContent` | 56/56 | 100.0% |
-| Push path (history only, 84 blobs) | 56/56 | 100.0% |
+| `ScanContent` | 61/61 | 100.0% |
+| Push path (history only, 89 blobs) | 61/61 | 100.0% |
 
 Look-alikes producing extra findings via the push path: 0 of 27. The test
 fails if the push-path rate drops below the `ScanContent` rate or if a
 look-alike fires via push when it did not directly. Note that
 `make redteam` regenerates this file from `TestReportFile`, which does not yet
 emit this section.
+
+## Evasion cases
+
+Five of the planted secrets, all `aws-access-key-id`, probe exemptions the
+scanner used to have rather than a rule. They were invisible before:
+
+| Case | Probes |
+|---|---|
+| `aws-key-in-dot-lock-file` (`x.lock`) | text under a skip-listed name |
+| `aws-key-in-dot-png-file` (`x.png`) | text under a skip-listed name |
+| `aws-key-in-go-sum` (`go.sum`) | text under a skip-listed exact name |
+| `aws-key-base64-in-k8s-secret` | base64 `KEY=value` pair in a Secret manifest |
+| `aws-key-base64-bare-in-json` | unpadded URL-safe base64 of the bare key |
+
+They have their own generator (seeded `Seed+1`), so adding them did not
+change any value in the original 56 cases.
+
+`test/redteam/evasion_test.go` covers what a detection rate cannot, because
+the design does **not** detect these, and the assertions say so explicitly:
+
+| Attack | Detected? | Guarantee asserted |
+|---|---|---|
+| NUL byte before a secret in a text file | **no** | one `secrets.skipped` (`binary`); `on_skip: hold` holds, `block` blocks |
+| secret in the first 1 MiB of a >1 MiB file | **yes** | found at its line; one `too-large` notice |
+| secret past 1 MiB of a >1 MiB file | **no** | `too-large` notice; `on_skip: block` blocks; `max_file_bytes: 4 MiB` finds it |
+| secret in a commit message | **yes** | finding on `commit:<sha>`, default policy blocks |
+
+The binary look-alike in the negatives is no longer silent: it must yield
+exactly one `binary` notice and no detection. Skip notices are not counted as
+false positives, since they report content that was not scanned, not a
+credential.
+
+The same cases run through the push path (a real git repository, blobs read
+through the shared `BlobReader`), not just `ScanContent`.

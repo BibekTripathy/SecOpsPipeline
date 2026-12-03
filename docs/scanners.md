@@ -98,12 +98,65 @@ SARIF report and the audit log. **A tool that reports a leak must not be a
 second leak.** A corpus test sweeps every case to confirm no raw value
 escapes.
 
-### Skipped paths
+### Skipped content is reported, never silent
 
-`*.min.js`, `*.lock`, `go.sum`, images and PDFs, plus anything over 1 MiB or
-containing a NUL byte in its first 8 KB. Generated bundles are the main source
-of both false positives and scan time, and a credential is rarely in a 10 MB
-file.
+A scanner that quietly skips things gives an attacker somewhere to hide: name
+a text file `x.png`, put a NUL byte first, or pad it past a size limit. So
+nothing is skipped without a finding.
+
+| Content | What happens | `secrets.skipped` reason |
+|---|---|---|
+| NUL byte in the first 8000 bytes (git's own "binary" test) | not pattern-scanned | `binary` |
+| the same, in a file whose name is on the skip list (`*.png`, `*.pdf`, …) | not pattern-scanned | `skipped-extension` |
+| larger than `max_file_bytes` (1 MiB) | the **first** `max_file_bytes` are scanned; the rest is not | `too-large` |
+| text in a file whose name is on the skip list (`*.lock`, `go.sum`, `x.png`) | **scanned like any other file** | none |
+
+A name on the skip list therefore only explains why a binary file was not
+scanned; **it never exempts text**. The default list is `*.min.js`, `*.lock`,
+`go.sum`, `*.pdf`, `*.png`, `*.jpg`.
+
+Each skip is a `secrets.skipped` finding at `low` severity carrying the path
+and `reason` and `size` metadata, and increments
+`gateway_scan_skipped_total{reason="…"}`. By default it changes nothing about
+the verdict, so a push that merely contains an image still releases. Set
+[`secrets.on_skip`](policy.md#secrets-settings) to `hold` or `block` to make a
+skip decide the push.
+
+What this does **not** do, and what to expect:
+
+- **Binary content is not searched.** A secret in a NUL-prefixed text file is
+  not detected; the guarantee is that the file is reported, and with
+  `on_skip: hold` or `block` that stops the push. Scanning decoded printable
+  runs of binaries is possible but trades a lot of noise for it.
+- **Past the size limit is not searched.** A credential after the first
+  `max_file_bytes` of a large file is not detected; the file is reported as
+  `too-large`. Raise `max_file_bytes` for repositories that need it. The
+  scanner holds that much of each file in memory, so policy caps it at 64 MiB.
+- A single line may be as long as the file; the scan does not stop at an
+  over-long line.
+
+### Commit messages
+
+Each new commit's message is scanned with the same rules. A credential pasted
+into a message is in the push but in no file. Findings are attributed to the
+commit: `commit` holds the sha and `file` is `commit:<sha>`, so baselines and
+`path_glob` rules can address them. Author names and emails, and annotated
+tag messages, are not scanned.
+
+### Encoded secrets
+
+Runs of base64 (standard or URL-safe alphabet, padded or not) of at least 24
+characters on one line are decoded, and if the result is at least 95%
+printable text it is scanned with the same rules. Findings are reported at
+the line of the encoded run with `encoding: base64` in their metadata and
+" (base64-encoded)" in the message.
+
+It is bounded by construction: each run is decoded at most once through a
+reused buffer, so the work is linear in file size, runs over 64 KiB are left
+alone, and **only one level** is unwrapped. A blob wrapped over several lines
+(a 76-column PEM body) is not joined, and a double-encoded secret is not
+found. Long identifiers and hashes that happen to be valid base64 decode to
+non-text and are discarded.
 
 ### Performance
 
@@ -227,8 +280,9 @@ type Scanner interface {
 ```
 
 `Target` carries the repo, the ref, `old..new`, the new commits, the changed
-files, and a shared batched blob reader. Use `t.ReadFile` rather than reaching
-for git directly, so your plugin shares the one `git cat-file --batch` process
+files, and a shared batched blob reader. Use `t.ReadFile` (or
+`t.ReadFilePrefix`, which returns the first N bytes plus the true size instead
+of discarding an oversized file) rather than reaching for git directly, so your plugin shares the one `git cat-file --batch` process
 the gateway opened for the push.
 
 Register it in `cmd/gateway/serve.go`. The pool stamps the scanner name

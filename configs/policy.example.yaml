@@ -12,6 +12,13 @@ default: release
 # become a silent bypass. Set to false only in a lab.
 fail_closed: true
 
+# How the secrets scanner treats files it cannot fully scan. Every field is
+# optional; the values shown are the defaults.
+secrets:
+  max_file_bytes: 1048576          # scan this much of each file, report the rest
+  # skip_globs: ["*.min.js", "*.lock", "go.sum", "*.pdf", "*.png", "*.jpg"]
+  on_skip: report                  # report | hold | block
+
 rules:
   - name: any-verified-secret
     scanner: secrets
