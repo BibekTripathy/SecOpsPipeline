@@ -152,6 +152,7 @@ func (h *harness) start(policies *policy.Set) {
 	}
 	srv := &http.Server{Handler: &githttp.Server{
 		Auth: db, Pushes: g, Log: testLogger(t),
+		Repos: func(name string) bool { _, ok := h.cfg.Repos[name]; return ok },
 	}}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })

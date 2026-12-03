@@ -226,6 +226,7 @@ func runServe(args []string) error {
 			Auth:         db,
 			Pushes:       g,
 			Log:          log,
+			Repos:        func(name string) bool { _, ok := cfg.Repos[name]; return ok },
 			MaxBodyBytes: cfg.Scan.MaxPushBytes,
 		},
 		// No write timeout: a large push legitimately takes a long time, and

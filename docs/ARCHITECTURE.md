@@ -17,7 +17,8 @@ Everything below exists to preserve that property.
 
 ```
 1.  POST /acme/api.git/git-receive-pack        internal/transport/githttp
-      authenticate the PAT, check the push scope, validate the repo name
+      authenticate the PAT, check the push scope, validate the repo name,
+      then reject any repo not listed under `repos:` (404) before disk work
 
 2.  ensure the upstream mirror is current      internal/quarantine
       a persistent bare mirror of the real remote

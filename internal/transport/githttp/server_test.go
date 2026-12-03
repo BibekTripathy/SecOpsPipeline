@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
@@ -28,15 +29,18 @@ func (f fakeAuth) Authenticate(_ context.Context, secret string) (auth.Identity,
 type fakePushes struct {
 	advertised string
 	received   string
+	calls      int
 }
 
 func (f *fakePushes) Advertise(_ context.Context, repo string, w io.Writer) error {
+	f.calls++
 	f.advertised = repo
 	_, err := io.WriteString(w, "advertisement")
 	return err
 }
 
 func (f *fakePushes) Receive(_ context.Context, _ auth.Identity, repo string, body io.Reader, w io.Writer) error {
+	f.calls++
 	f.received = repo
 	io.Copy(io.Discard, body)
 	_, err := io.WriteString(w, "result")
@@ -53,6 +57,7 @@ func testServer(t *testing.T) (*Server, *fakePushes) {
 		}},
 		Pushes: pushes,
 		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Repos:  func(name string) bool { return name == "acme/api" },
 	}, pushes
 }
 
@@ -160,5 +165,60 @@ func TestRejectsPathTraversal(t *testing.T) {
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("%s: code = %d, want 404", path, rr.Code)
 		}
+	}
+}
+
+func TestRejectsUnconfiguredRepo(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path string
+	}{
+		{"advertise", http.MethodGet, "/evil/other.git/info/refs?service=git-receive-pack"},
+		{"receive", http.MethodPost, "/evil/other.git/git-receive-pack"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, pushes := testServer(t)
+			req := httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString("packdata"))
+			req.SetBasicAuth("token", "sqg_good")
+			rr := httptest.NewRecorder()
+			s.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusNotFound {
+				t.Errorf("code = %d, want 404", rr.Code)
+			}
+			if want := `repository "evil/other" is not configured on this gateway`; !strings.Contains(rr.Body.String(), want) {
+				t.Errorf("body = %q, want it to contain %q", rr.Body.String(), want)
+			}
+			if pushes.calls != 0 {
+				t.Errorf("Pushes was called %d times for an unconfigured repo", pushes.calls)
+			}
+		})
+	}
+}
+
+func TestUnconfiguredRepoRejectedWhenReposIsNil(t *testing.T) {
+	s, pushes := testServer(t)
+	s.Repos = nil
+	req := httptest.NewRequest(http.MethodGet, "/acme/api.git/info/refs?service=git-receive-pack", nil)
+	req.SetBasicAuth("token", "sqg_good")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNotFound || pushes.calls != 0 {
+		t.Errorf("code = %d calls = %d, want 404 and no calls (fail closed)", rr.Code, pushes.calls)
+	}
+}
+
+// An unauthenticated caller must get 401 whether or not the repo exists, so
+// the response cannot be used to enumerate configured repositories.
+func TestUnconfiguredRepoWithoutAuthIs401(t *testing.T) {
+	s, pushes := testServer(t)
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/evil/other.git/info/refs?service=git-receive-pack", nil))
+
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("code = %d, want 401", rr.Code)
+	}
+	if pushes.calls != 0 {
+		t.Errorf("Pushes was called %d times", pushes.calls)
 	}
 }

@@ -152,6 +152,14 @@ bounds how late a retry can be, not how often one happens.
 
 ## Repositories
 
+> **Breaking change: only listed repositories are accepted.** The gateway now
+> rejects (HTTP 404, `repository "x" is not configured on this gateway`) any
+> push to a repo name that is not a key under `repos:`, after authentication
+> and before creating anything on disk. Previously any name was accepted: the
+> gateway created a mirror for it and "released" the push without forwarding
+> it anywhere. **Migration:** list every repository developers push through
+> the gateway under `repos:`, with its upstream `url`, before upgrading.
+
 ```yaml
 repos:
   acme/api:

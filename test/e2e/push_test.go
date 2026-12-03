@@ -2,7 +2,9 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -361,5 +363,30 @@ func TestReviewDecisionIsAudited(t *testing.T) {
 	}
 	if n, err := audit.Verify(h.cfg.AuditLogPath()); err != nil || n != 2 {
 		t.Errorf("audit chain broken after a review: (%d, %v)", n, err)
+	}
+}
+
+// TestPushToUnconfiguredRepoIsRejected: a valid push token must not let a
+// caller push to a repo name missing from repos:, and must not make the
+// gateway create a mirror for it.
+func TestPushToUnconfiguredRepoIsRejected(t *testing.T) {
+	h := newHarness(t, blockSecretsPolicy())
+	h.commit("main.go", "package main\n", "add main")
+
+	run(t, h.work, "git", "remote", "set-url", "gateway",
+		fmt.Sprintf("http://token:%s@%s/evil/unlisted.git", h.token, h.addr))
+
+	out, err := h.push("main")
+	if err == nil {
+		t.Fatalf("push to an unconfigured repo succeeded:\n%s", out)
+	}
+	if !strings.Contains(out, "not configured") && !strings.Contains(out, "404") {
+		t.Errorf("push output does not explain the rejection:\n%s", out)
+	}
+	if h.upstreamRev("refs/heads/main") != "" {
+		t.Error("a push to an unconfigured repo reached upstream")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.cfg.QuarantineDir(), "mirrors")); len(entries) != 0 {
+		t.Errorf("mirror dirs were created for an unconfigured repo: %v", entries)
 	}
 }

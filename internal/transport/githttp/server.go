@@ -79,6 +79,10 @@ type Server struct {
 	Auth   Authenticator
 	Pushes PushHandler
 	Log    *slog.Logger
+	// Repos reports whether a normalised repository name ("owner/name",
+	// no .git suffix) is configured on this gateway. It is required: a nil
+	// Repos rejects every repository rather than accepting any name.
+	Repos func(name string) bool
 	// MaxBodyBytes caps a single push. Zero means unlimited.
 	MaxBodyBytes int64
 }
@@ -110,6 +114,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !id.HasScope(auth.ScopePush) {
 		httpError(w, http.StatusForbidden, "token lacks the push scope")
+		return
+	}
+
+	// Checked after authentication so that callers without a valid token
+	// cannot probe which repositories exist, and before any disk work.
+	if s.Repos == nil || !s.Repos(repo) {
+		httpError(w, http.StatusNotFound, fmt.Sprintf("repository %q is not configured on this gateway", repo))
 		return
 	}
 

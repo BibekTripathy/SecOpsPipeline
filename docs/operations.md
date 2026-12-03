@@ -317,9 +317,10 @@ Check the glob. `*` does not cross `/`; use `**/` to match at any depth. A
 pattern with no `/` is matched against the base name, so `*_test.go` works
 as expected.
 
-**git refuses to push: `repository not found`**
+**git refuses to push: `repository not found` / `is not configured on this gateway`**
 Repo names are limited to at most two identifier-like segments and must be
-listed in `repos:`. Check the path in your remote URL matches the key.
+listed in `repos:`; the gateway answers 404 for any other name (after
+authenticating the token). Check the path in your remote URL matches the key.
 
 **A held push cannot be approved: `quarantine is gone`**
 It expired (`hold_expiry`) and its objects were reclaimed, or the data

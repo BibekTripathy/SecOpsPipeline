@@ -114,6 +114,9 @@ func New(g *Gateway) *Gateway {
 // Advertise implements githttp.PushHandler. It advertises the refs the
 // upstream mirror already has, so the client sends only new objects.
 func (g *Gateway) Advertise(ctx context.Context, repo string, w io.Writer) error {
+	if g.upstreamURL(repo) == "" {
+		return fmt.Errorf("repo %q has no upstream configured", repo)
+	}
 	mirror, err := g.Quarantine.EnsureMirror(ctx, repo, g.upstreamURL(repo))
 	if err != nil {
 		return err
@@ -129,6 +132,11 @@ func (g *Gateway) Advertise(ctx context.Context, repo string, w io.Writer) error
 
 // Receive implements githttp.PushHandler: quarantine, let git run, forward.
 func (g *Gateway) Receive(ctx context.Context, id auth.Identity, repo string, body io.Reader, w io.Writer) error {
+	// Defense in depth: the transport already rejects unconfigured repos,
+	// but nothing may touch disk for one.
+	if g.upstreamURL(repo) == "" {
+		return fmt.Errorf("repo %q has no upstream configured", repo)
+	}
 	mirror, err := g.Quarantine.EnsureMirror(ctx, repo, g.upstreamURL(repo))
 	if err != nil {
 		return err
@@ -168,7 +176,9 @@ func (g *Gateway) Receive(ctx context.Context, id auth.Identity, repo string, bo
 		return nil
 
 	case state.decision.Verdict == policy.Release:
-		g.release(ctx, push, repo, state)
+		if err := g.release(ctx, push, repo, state); err != nil {
+			return err
+		}
 
 	case state.decision.Verdict == policy.Hold:
 		// The quarantine repo is kept: approving the push later means
@@ -416,11 +426,10 @@ func (g *Gateway) writeReport(pushID, repo string, fs []finding.Finding, suppres
 // after success must not cancel it. If the row cannot be written the push is
 // still attempted, but a failure then leaves the quarantine repo on disk
 // rather than deleting the only copy.
-func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo string, state *inflightPush) {
+func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo string, state *inflightPush) error {
 	if g.upstreamURL(repo) == "" {
-		g.Log.Warn("no upstream configured; push released but not forwarded", "repo", repo)
 		push.Close()
-		return
+		return fmt.Errorf("push %s not released: repo %q has no upstream configured", push.ID, repo)
 	}
 
 	row := store.PendingForward{
@@ -444,7 +453,7 @@ func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo strin
 	}
 	if len(row.Refs) == 0 {
 		push.Close()
-		return
+		return nil
 	}
 
 	tracked := g.Forwards != nil
@@ -469,6 +478,7 @@ func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo strin
 		g.Log.Error("released push has not reached upstream",
 			"push", push.ID, "repo", repo, "result", out.Result, "detail", out.Detail)
 	}
+	return nil
 }
 
 func (g *Gateway) upstreamURL(repo string) string {
