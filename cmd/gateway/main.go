@@ -28,6 +28,7 @@ func main() {
 		"audit":  runAudit,
 		"policy": runPolicyCheck,
 		"review": runReview,
+		"retry":  runRetry,
 		"scan":   runScan,
 	}
 
@@ -59,6 +60,7 @@ commands:
   audit     verify or read the audit log
   policy    validate a policy file
   review    list and resolve pushes held for approval
+  retry     retry released pushes the upstream has not accepted yet
   scan      scan local files with the same rules a push gets
   hook      internal: pre-receive hook mode
 

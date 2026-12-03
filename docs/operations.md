@@ -185,6 +185,23 @@ they hold commits the developer believes were delivered. Resolve each one by
 hand (for a non-fast-forward, the developer rebases and pushes again) and
 re-queue it once the cause is fixed.
 
+**Retrying by hand.** The background retrier handles ordinary outages. To
+act sooner, or on dead rows, use `gateway retry`:
+
+```sh
+gateway retry                    # pending pushes that are due now
+gateway retry -push <id>         # one push, due or not, dead or not
+gateway retry -all               # also re-queue dead pushes (fresh attempt budget)
+```
+
+It prints one line per push (`forwarded`, `failed`, `abandoned` or
+`skipped`, with the attempt count and the error) and exits non-zero if any
+push was not delivered. Rows are leased, so it will not push a row the
+running gateway is already working on; it reports it as `skipped`. A push that
+is still waiting behind an older one for the same ref is also `skipped`.
+Re-queueing a dead non-fast-forward just fails the same way again until the
+developer has rebased and pushed.
+
 **Disk usage.** Every undelivered push keeps its quarantine repo under
 `quarantine/pushes/` until it is delivered, so a long outage grows that
 directory by the size of each push released during it, and dead rows keep

@@ -228,6 +228,7 @@ gateway review -expire 168h
 | `gateway review -approve <id> -as <user> [-note ...]` | approve and forward |
 | `gateway review -reject <id> -as <user> [-note ...]` | reject; nothing forwarded |
 | `gateway review -expire <duration>` | expire pending pushes older than this |
+| `gateway retry [-push <id>] [-all]` | retry released pushes the upstream has not accepted yet |
 | `gateway policy -check <file>` | validate a policy file |
 | `gateway audit -verify` | verify the audit hash chain |
 | `gateway hook pre-receive` | internal; git invokes this inside a quarantine repo |
