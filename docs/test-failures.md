@@ -20,3 +20,12 @@
   the test's setup, not in the fail-closed logic under test.
 - Fix: the test's git helper passes `-c commit.gpgsign=false`. No assertions
   were changed.
+
+## TestDetectionThroughPush (test/redteam/push_test.go), first run
+
+- Error: push-path detection reported 0/56 while ScanContent reported 56/56.
+- Suspected cause: the fixture left the `feature` branch ref in place, so
+  `PushedBlobs` (`--not --all`) correctly treated every corpus blob as
+  already known. Fixture bug, not a detection gap.
+- Fix: the fixture deletes the branch ref before describing the push, as a
+  real pre-receive push would have no ref yet. Assertions unchanged.
