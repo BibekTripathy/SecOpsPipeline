@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     -- SHA-256 of the token secret; the secret itself is never stored.
     digest     TEXT NOT NULL UNIQUE,
     scopes     TEXT NOT NULL,              -- comma-separated
+    -- comma-separated repo names/globs the token may push to; '' = all.
+    -- Databases created before this column existed get it from migrate().
+    repos      TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     expires_at TEXT,
     revoked_at TEXT,

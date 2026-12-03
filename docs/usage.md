@@ -49,6 +49,26 @@ revoked and get a new one.
 Scopes: `push` forwards commits, `approve` releases held pushes, `admin`
 implies both.
 
+#### Restricting a token to some repositories
+
+```sh
+gateway token -user alice -issue laptop -scopes push -repos acme/api,acme/web-*
+```
+
+`-repos` takes exact names or globs (`*` does not cross `/`, so `acme/*` does
+not cover `acme/team/x`). Each pattern must match at least one repository in
+the config's `repos:`; otherwise issuing is refused, so a typo cannot produce
+a token that silently pushes nowhere.
+
+Without `-repos` the token can reach **every configured repository**, and
+issuing a push or approve token this way prints a warning to stderr. Pass
+`-repos` to restrict it. A future release may require `-repos`.
+
+Pushing to a repository outside the token's list fails with the same
+`404 repository "..." is not configured on this gateway` as a repository that
+does not exist, so the token cannot be used to discover repository names.
+`gateway token -list` shows each token's repos, or `all`.
+
 ---
 
 ## What a rejection looks like
@@ -220,7 +240,7 @@ gateway review -expire 168h
 | `gateway serve -config <file>` | run the push gateway |
 | `gateway scan [paths]` | scan local files with the same rules a push gets |
 | `gateway user -create <name> [-email <addr>]` | create a user |
-| `gateway token -user <name> -issue <label> -scopes push[,approve,admin] [-ttl 720h]` | issue a token |
+| `gateway token -user <name> -issue <label> -scopes push[,approve,admin] [-repos acme/api,acme/*] [-ttl 720h]` | issue a token |
 | `gateway token -user <name> -list` | list a user's tokens and their state |
 | `gateway token -revoke <token-id>` | revoke a token |
 | `gateway review -list` | list pushes awaiting review |

@@ -45,7 +45,49 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		sqlDB.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := migrate(ctx, sqlDB); err != nil {
+		sqlDB.Close()
+		return nil, fmt.Errorf("migrate schema: %w", err)
+	}
 	return &DB{sql: sqlDB}, nil
+}
+
+// migrate brings a database created by an older release up to date.
+// schema.sql only uses CREATE TABLE IF NOT EXISTS, which never alters an
+// existing table, so columns added later are added here. Each step must be
+// idempotent: it runs on every Open.
+func migrate(ctx context.Context, db *sql.DB) error {
+	// tokens.repos: per-token repository allowlist. Existing rows get '',
+	// which means "all repositories", so no token loses access.
+	has, err := hasColumn(ctx, db, "tokens", "repos")
+	if err != nil {
+		return err
+	}
+	if !has {
+		if _, err := db.ExecContext(ctx,
+			`ALTER TABLE tokens ADD COLUMN repos TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add tokens.repos: %w", err)
+		}
+	}
+	return nil
+}
+
+func hasColumn(ctx context.Context, db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, fmt.Errorf("inspect %s: %w", table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (db *DB) Close() error { return db.sql.Close() }

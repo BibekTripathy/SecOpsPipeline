@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -399,4 +400,75 @@ func (m multiAuth) Authenticate(_ context.Context, secret string) (auth.Identity
 		return id, nil
 	}
 	return auth.Identity{}, store.ErrNotFound
+}
+
+// restrictedServer serves acme/api and acme/web, with a token limited to
+// the given repos.
+func restrictedServer(repos []string) *Server {
+	return &Server{
+		Auth: fakeAuth{token: "sqg_good", id: auth.Identity{
+			User:   auth.User{Username: "dev"},
+			Scopes: []auth.Scope{auth.ScopePush},
+			Repos:  repos,
+		}},
+		Pushes: &fakePushes{},
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Repos:  func(name string) bool { return name == "acme/api" || name == "acme/web" },
+	}
+}
+
+func serve(s *Server, method, path string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, bytes.NewBufferString("packdata"))
+	req.SetBasicAuth("token", "sqg_good")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	return rr
+}
+
+// TestRestrictedTokenCannotTellForbiddenFromMissing: for a repo outside the
+// token's allowlist the response must be byte-identical to the one for a
+// repo the gateway does not have at all.
+func TestRestrictedTokenCannotTellForbiddenFromMissing(t *testing.T) {
+	restricted := restrictedServer([]string{"acme/api"})
+	// Same repo name, but this gateway does not configure it.
+	missing := restrictedServer(nil)
+	missing.Repos = func(name string) bool { return name == "acme/api" }
+
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/acme/web.git/info/refs?service=git-receive-pack"},
+		{http.MethodPost, "/acme/web.git/git-receive-pack"},
+	} {
+		got := serve(restricted, tc.method, tc.path)
+		want := serve(missing, tc.method, tc.path)
+		if got.Code != http.StatusNotFound {
+			t.Errorf("%s %s: code = %d, want 404", tc.method, tc.path, got.Code)
+		}
+		if got.Code != want.Code || got.Body.String() != want.Body.String() ||
+			!reflect.DeepEqual(got.Header(), want.Header()) {
+			t.Errorf("%s %s: forbidden and unconfigured responses differ:\n%d %q %v\n%d %q %v",
+				tc.method, tc.path, got.Code, got.Body.String(), got.Header(),
+				want.Code, want.Body.String(), want.Header())
+		}
+		if p := restricted.Pushes.(*fakePushes); p.calls != 0 {
+			t.Errorf("%s %s: handler reached for a disallowed repo", tc.method, tc.path)
+		}
+	}
+}
+
+func TestRestrictedTokenAllowedRepoWorks(t *testing.T) {
+	for name, repos := range map[string][]string{
+		"exact": {"acme/api"},
+		"glob":  {"acme/*"},
+		"empty": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := restrictedServer(repos)
+			if rr := serve(s, http.MethodGet, "/acme/api.git/info/refs?service=git-receive-pack"); rr.Code != http.StatusOK {
+				t.Errorf("info/refs code = %d, want 200", rr.Code)
+			}
+			if rr := serve(s, http.MethodPost, "/acme/api.git/git-receive-pack"); rr.Code != http.StatusOK {
+				t.Errorf("receive-pack code = %d, want 200", rr.Code)
+			}
+		})
+	}
 }

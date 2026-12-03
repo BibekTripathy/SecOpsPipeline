@@ -182,6 +182,28 @@ so a slow KDF defends against nothing and would add ~100ms of CPU to every
 push. User passwords, for the web login that does not exist yet, use bcrypt
 at cost 12, because those are human-chosen.
 
+### Per-token repository allowlists
+
+A token may carry a list of repositories it can push to (`-repos` at issue
+time): exact names such as `acme/api`, or globs such as `acme/*`. `*` does not
+cross `/`. It is stored in the `repos` column of `tokens` and surfaced as
+`auth.Identity.Repos` / `Identity.CanAccess`. An **empty list means every
+configured repository**, so tokens issued before the column existed (the
+migration leaves them empty) keep working.
+
+The check runs in the transport, in this order: authenticate, push scope,
+repository configured, token allowlist, then limits and receive-pack. A token
+that may not reach a repository gets exactly the same `404` as a repository
+the gateway does not have, for both `info/refs` and `git-receive-pack`, so a
+restricted token cannot use the difference to discover which repositories
+exist. `gateway token -issue` refuses a pattern that matches no configured
+repository, and warns on stderr when a push or approve token is issued
+without `-repos`. A future release may make `-repos` mandatory.
+
+Held pushes are released by `gateway review -approve -as <user>`, a local
+operator command that does not present a token, so the allowlist is not
+applied there.
+
 An OIDC provider can be added later to mint PATs on web login. Nothing on the
 git path changes when it is.
 

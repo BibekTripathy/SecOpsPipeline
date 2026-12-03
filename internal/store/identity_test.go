@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -131,5 +132,107 @@ func TestTokenSecretIsNotStored(t *testing.T) {
 	}
 	if toks[0].Digest != auth.Digest(secret) {
 		t.Error("stored digest is not the secret's digest")
+	}
+}
+
+func TestTokenReposRoundTrip(t *testing.T) {
+	db, ctx := testDB(t)
+	u, err := db.CreateUser(ctx, auth.User{Username: "dev"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	secret, tok, err := auth.NewToken(u.ID, "ci", []auth.Scope{auth.ScopePush}, 0)
+	if err != nil {
+		t.Fatalf("NewToken: %v", err)
+	}
+	tok.Repos = []string{"acme/api", "acme/web-*"}
+	if err := db.CreateToken(ctx, tok); err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+
+	id, err := db.Authenticate(ctx, secret)
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if got := id.Repos; len(got) != 2 || got[0] != "acme/api" || got[1] != "acme/web-*" {
+		t.Errorf("identity repos = %v", got)
+	}
+	if !id.CanAccess("acme/web-ui") || id.CanAccess("acme/other") {
+		t.Error("identity allowlist not enforced after round trip")
+	}
+
+	toks, err := db.ListTokens(ctx, u.ID)
+	if err != nil || len(toks) != 1 {
+		t.Fatalf("ListTokens: %v %v", toks, err)
+	}
+	if len(toks[0].Repos) != 2 {
+		t.Errorf("listed repos = %v", toks[0].Repos)
+	}
+}
+
+func TestTokenWithoutReposCanAccessEverything(t *testing.T) {
+	db, ctx := testDB(t)
+	_, secret := userWithToken(t, db, ctx, auth.ScopePush)
+	id, err := db.Authenticate(ctx, secret)
+	if err != nil {
+		t.Fatalf("Authenticate: %v", err)
+	}
+	if len(id.Repos) != 0 || !id.CanAccess("any/repo") {
+		t.Errorf("empty allowlist must mean all repos, got %v", id.Repos)
+	}
+}
+
+// TestMigrationAddsReposToExistingTokens opens a database whose tokens table
+// predates the repos column and checks that the existing token still
+// authenticates, with an empty (all repositories) allowlist.
+func TestMigrationAddsReposToExistingTokens(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "old.db")
+
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, tok, err := auth.NewToken("u1", "legacy", []auth.Scope{auth.ScopePush}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE,
+			email TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '',
+			subject TEXT NOT NULL DEFAULT '', disabled INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL)`,
+		`CREATE TABLE tokens (id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			name TEXT NOT NULL, digest TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL,
+			created_at TEXT NOT NULL, expires_at TEXT, revoked_at TEXT, last_used TEXT)`,
+	} {
+		if _, err := old.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if _, err := old.Exec(`INSERT INTO users (id, username, created_at) VALUES ('u1', 'legacy', ?)`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := old.Exec(`INSERT INTO tokens (id, user_id, name, digest, scopes, created_at)
+		VALUES (?, 'u1', 'legacy', ?, 'push', ?)`, tok.ID, tok.Digest, now); err != nil {
+		t.Fatal(err)
+	}
+	old.Close()
+
+	// Open twice: the migration must be idempotent.
+	for i := 0; i < 2; i++ {
+		db, err := Open(ctx, path)
+		if err != nil {
+			t.Fatalf("Open #%d: %v", i, err)
+		}
+		id, err := db.Authenticate(ctx, secret)
+		if err != nil {
+			t.Fatalf("Authenticate after migration #%d: %v", i, err)
+		}
+		if len(id.Repos) != 0 || !id.CanAccess("acme/api") {
+			t.Errorf("migrated token repos = %v, want empty (all)", id.Repos)
+		}
+		db.Close()
 	}
 }

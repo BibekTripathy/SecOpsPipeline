@@ -51,11 +51,15 @@ const (
 // ~100ms of CPU in the push path. User passwords, added with the web login
 // later, do use bcrypt (see password.go).
 type Token struct {
-	ID        string
-	UserID    string
-	Name      string
-	Digest    string
-	Scopes    []Scope
+	ID     string
+	UserID string
+	Name   string
+	Digest string
+	Scopes []Scope
+	// Repos limits which configured repositories the token may push to:
+	// exact names or globs. Empty means all of them, so tokens issued
+	// before this field existed keep working.
+	Repos     []string
 	CreatedAt time.Time
 	ExpiresAt *time.Time
 	RevokedAt *time.Time

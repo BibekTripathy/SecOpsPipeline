@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
@@ -420,5 +421,41 @@ func TestOversizedPushGets413(t *testing.T) {
 	entries, _ := os.ReadDir(filepath.Join(h.cfg.QuarantineDir(), "pushes"))
 	if len(entries) != 0 {
 		t.Errorf("quarantine push dirs left behind: %v", entries)
+	}
+}
+
+// TestRestrictedTokenCannotPushToDisallowedRepo: a token limited to another
+// configured repo is refused with the same 404 as an unconfigured repo, and
+// nothing reaches upstream or the quarantine mirrors.
+func TestRestrictedTokenCannotPushToDisallowedRepo(t *testing.T) {
+	h := newHarnessCfg(t, policy.NewSet(blockSecretsPolicy()), func(c *config.Config) {
+		c.Repos["acme/other"] = config.Repo{URL: c.Repos[repoName].URL}
+	})
+	h.commit("main.go", "package main\n", "add main")
+
+	ctx := context.Background()
+	secret, tok, err := auth.NewToken(h.userID, "restricted", []auth.Scope{auth.ScopePush}, 0)
+	if err != nil {
+		t.Fatalf("new token: %v", err)
+	}
+	tok.Repos = []string{"acme/other"}
+	if err := h.db.CreateToken(ctx, tok); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+	run(t, h.work, "git", "remote", "set-url", "gateway",
+		fmt.Sprintf("http://token:%s@%s/%s.git", secret, h.addr, repoName))
+
+	out, err := h.push("main")
+	if err == nil {
+		t.Fatalf("push with a token restricted to another repo succeeded:\n%s", out)
+	}
+	if !strings.Contains(out, "not configured") && !strings.Contains(out, "404") {
+		t.Errorf("push output does not show the 404:\n%s", out)
+	}
+	if h.upstreamRev("refs/heads/main") != "" {
+		t.Error("a push with a disallowed token reached upstream")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(h.cfg.QuarantineDir(), "mirrors")); len(entries) != 0 {
+		t.Errorf("mirror dirs were created for a disallowed repo: %v", entries)
 	}
 }

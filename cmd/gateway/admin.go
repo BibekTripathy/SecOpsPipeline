@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/globmatch"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
@@ -82,6 +84,7 @@ func runToken(args []string) error {
 	username := fs.String("user", "", "username to act on")
 	issue := fs.String("issue", "", "issue a token with this name")
 	scopes := fs.String("scopes", "push", "comma-separated scopes: push, approve, admin")
+	repos := fs.String("repos", "", "comma-separated repos (names or globs like acme/*) the token may push to; empty means all configured repos")
 	ttl := fs.Duration("ttl", 0, "token lifetime; 0 never expires")
 	list := fs.Bool("list", false, "list the user's tokens")
 	revoke := fs.String("revoke", "", "revoke the token with this id")
@@ -90,7 +93,7 @@ func runToken(args []string) error {
 	}
 
 	ctx := context.Background()
-	_, db, err := openDB(ctx, *configPath)
+	cfg, db, err := openDB(ctx, *configPath)
 	if err != nil {
 		return err
 	}
@@ -114,9 +117,19 @@ func runToken(args []string) error {
 
 	switch {
 	case *issue != "":
+		patterns := splitComma(*repos)
+		// Validate before anything is stored, so a typo cannot leave behind
+		// a token that silently matches no repository.
+		if err := validateRepoPatterns(cfg, patterns); err != nil {
+			return err
+		}
 		secret, tok, err := auth.NewToken(u.ID, *issue, parseScopes(*scopes), *ttl)
 		if err != nil {
 			return err
+		}
+		tok.Repos = patterns
+		if len(patterns) == 0 && (tok.HasScope(auth.ScopePush) || tok.HasScope(auth.ScopeApprove)) {
+			fmt.Fprintln(os.Stderr, "warning: this token can reach every configured repository; pass -repos to restrict it.")
 		}
 		if err := db.CreateToken(ctx, tok); err != nil {
 			return err
@@ -133,15 +146,47 @@ func runToken(args []string) error {
 			return err
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "ID\tNAME\tSCOPES\tCREATED\tSTATE")
+		fmt.Fprintln(w, "ID\tNAME\tSCOPES\tREPOS\tCREATED\tSTATE")
 		for _, t := range toks {
-			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%s\n",
-				t.ID, t.Name, t.Scopes, t.CreatedAt.Format(time.DateOnly), tokenState(t))
+			fmt.Fprintf(w, "%s\t%s\t%v\t%s\t%s\t%s\n",
+				t.ID, t.Name, t.Scopes, reposLabel(t.Repos), t.CreatedAt.Format(time.DateOnly), tokenState(t))
 		}
 		return w.Flush()
 	}
 
 	return fmt.Errorf("nothing to do: pass -issue, -list or -revoke")
+}
+
+// validateRepoPatterns refuses a -repos entry that matches no repository in
+// the config. Such a token could never push anywhere, which is nearly always
+// a typo, and failing at issue time is far cheaper than debugging a 404 later.
+func validateRepoPatterns(cfg *config.Config, patterns []string) error {
+	for _, p := range patterns {
+		if !globmatch.Valid(p) {
+			return fmt.Errorf("-repos: %q is not a valid pattern", p)
+		}
+		// Reuse the identity check so issue-time and push-time matching
+		// can never disagree.
+		probe := auth.Identity{Repos: []string{p}}
+		matched := false
+		for name := range cfg.Repos {
+			if probe.CanAccess(name) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return fmt.Errorf("-repos: %q matches no repository in the configuration's repos:", p)
+		}
+	}
+	return nil
+}
+
+func reposLabel(repos []string) string {
+	if len(repos) == 0 {
+		return "all"
+	}
+	return strings.Join(repos, ",")
 }
 
 func tokenState(t auth.Token) string {

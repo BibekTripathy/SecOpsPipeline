@@ -154,7 +154,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Checked after authentication so that callers without a valid token
 	// cannot probe which repositories exist, and before any disk work.
 	if s.Repos == nil || !s.Repos(repo) {
-		httpError(w, http.StatusNotFound, fmt.Sprintf("repository %q is not configured on this gateway", repo))
+		notConfigured(w, repo)
+		return
+	}
+	// A token restricted to other repos gets the very same 404, byte for
+	// byte, so it cannot tell "forbidden" from "does not exist" and use the
+	// difference to enumerate repositories.
+	if !id.CanAccess(repo) {
+		notConfigured(w, repo)
 		return
 	}
 
@@ -166,6 +173,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		httpError(w, http.StatusMethodNotAllowed, "unsupported method for this endpoint")
 	}
+}
+
+// notConfigured is the one 404 for both an unknown repository and one the
+// token may not reach; keep them on this single path so they cannot diverge.
+func notConfigured(w http.ResponseWriter, repo string) {
+	httpError(w, http.StatusNotFound, fmt.Sprintf("repository %q is not configured on this gateway", repo))
 }
 
 // authenticate reads the PAT from Basic auth. Git sends the password field;

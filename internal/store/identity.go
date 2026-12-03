@@ -47,9 +47,9 @@ func (db *DB) UserByUsername(ctx context.Context, username string) (auth.User, e
 // CreateToken stores a token record. The caller keeps the secret.
 func (db *DB) CreateToken(ctx context.Context, t auth.Token) error {
 	_, err := db.sql.ExecContext(ctx,
-		`INSERT INTO tokens (id, user_id, name, digest, scopes, created_at, expires_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		t.ID, t.UserID, t.Name, t.Digest, joinScopes(t.Scopes),
+		`INSERT INTO tokens (id, user_id, name, digest, scopes, repos, created_at, expires_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, t.UserID, t.Name, t.Digest, joinScopes(t.Scopes), strings.Join(t.Repos, ","),
 		t.CreatedAt.Format(time.RFC3339Nano), nullTime(t.ExpiresAt))
 	if err != nil {
 		return fmt.Errorf("create token %q: %w", t.Name, err)
@@ -69,7 +69,7 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 	}
 
 	row := db.sql.QueryRowContext(ctx,
-		`SELECT t.id, t.user_id, t.name, t.digest, t.scopes, t.created_at,
+		`SELECT t.id, t.user_id, t.name, t.digest, t.scopes, t.repos, t.created_at,
 		        t.expires_at, t.revoked_at, t.last_used,
 		        u.id, u.username, u.email, u.password_hash, u.subject, u.disabled, u.created_at
 		 FROM tokens t JOIN users u ON u.id = t.user_id
@@ -77,13 +77,13 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 
 	var (
 		t                      auth.Token
-		scopes, created        string
+		scopes, repos, created string
 		expires, revoked, used sql.NullString
 		u                      auth.User
 		uDisabled              int
 		uCreated               string
 	)
-	err := row.Scan(&t.ID, &t.UserID, &t.Name, &t.Digest, &scopes, &created,
+	err := row.Scan(&t.ID, &t.UserID, &t.Name, &t.Digest, &scopes, &repos, &created,
 		&expires, &revoked, &used,
 		&u.ID, &u.Username, &u.Email, &u.PasswordHash, &u.Subject, &uDisabled, &uCreated)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -94,6 +94,7 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 	}
 
 	t.Scopes = splitScopes(scopes)
+	t.Repos = splitList(repos)
 	if t.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 		return auth.Identity{}, fmt.Errorf("parse token created_at: %w", err)
 	}
@@ -119,7 +120,7 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 	}
 
 	db.touchToken(ctx, t.ID)
-	return auth.Identity{User: u, TokenID: t.ID, Scopes: t.Scopes}, nil
+	return auth.Identity{User: u, TokenID: t.ID, Scopes: t.Scopes, Repos: t.Repos}, nil
 }
 
 // RevokeToken marks a token unusable. Revocation is a soft delete so the
@@ -140,7 +141,7 @@ func (db *DB) RevokeToken(ctx context.Context, tokenID string) error {
 // ListTokens returns a user's tokens, including revoked ones.
 func (db *DB) ListTokens(ctx context.Context, userID string) ([]auth.Token, error) {
 	rows, err := db.sql.QueryContext(ctx,
-		`SELECT id, user_id, name, digest, scopes, created_at, expires_at, revoked_at, last_used
+		`SELECT id, user_id, name, digest, scopes, repos, created_at, expires_at, revoked_at, last_used
 		 FROM tokens WHERE user_id = ? ORDER BY created_at`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("list tokens: %w", err)
@@ -151,14 +152,15 @@ func (db *DB) ListTokens(ctx context.Context, userID string) ([]auth.Token, erro
 	for rows.Next() {
 		var (
 			t                      auth.Token
-			scopes, created        string
+			scopes, repos, created string
 			expires, revoked, used sql.NullString
 		)
-		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.Digest, &scopes, &created,
+		if err := rows.Scan(&t.ID, &t.UserID, &t.Name, &t.Digest, &scopes, &repos, &created,
 			&expires, &revoked, &used); err != nil {
 			return nil, fmt.Errorf("scan token: %w", err)
 		}
 		t.Scopes = splitScopes(scopes)
+		t.Repos = splitList(repos)
 		if t.CreatedAt, err = time.Parse(time.RFC3339Nano, created); err != nil {
 			return nil, err
 		}
@@ -212,14 +214,20 @@ func joinScopes(ss []auth.Scope) string {
 }
 
 func splitScopes(s string) []auth.Scope {
-	if s == "" {
-		return nil
+	var out []auth.Scope
+	for _, p := range splitList(s) {
+		out = append(out, auth.Scope(p))
 	}
-	parts := strings.Split(s, ",")
-	out := make([]auth.Scope, 0, len(parts))
-	for _, p := range parts {
+	return out
+}
+
+// splitList parses the comma-separated form used by the scopes and repos
+// columns. Empty input is nil, which for repos means "all repositories".
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
 		if p = strings.TrimSpace(p); p != "" {
-			out = append(out, auth.Scope(p))
+			out = append(out, p)
 		}
 	}
 	return out
