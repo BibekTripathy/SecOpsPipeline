@@ -6,6 +6,7 @@ documented examples in [`configs/`](../configs).
 - [Gateway config](#gateway-config)
 - [Scanning](#scanning)
 - [Upstream credentials](#upstream-credentials)
+- [Audit](#audit)
 - [Repositories](#repositories)
 - [Validation at startup](#validation-at-startup)
 
@@ -194,6 +195,25 @@ is due. The key is the token's user, so one user's many tokens share a bucket.
 
 ---
 
+## Audit
+
+```yaml
+audit:
+  anchor_interval: 5m         # publish the audit head; 0s disables
+```
+
+`anchor_interval` (default `5m`, must not be negative; write `0s` to disable —
+a bare `0` is rejected for durations, as for `hold_expiry`) is how often
+`gateway serve` publishes the current head of the audit log (entry count and
+hash) as a structured log line (`msg: audit anchor`, `seq`, `hash`,
+`anchor_time`). It publishes only when the head changed, plus once at startup
+and once at shutdown. Ship gateway logs off-host with retention operators
+cannot shorten; `gateway audit -verify -anchors <exported log>` then detects
+tail truncation and full rewrites up to the latest anchor. See the
+[Audit log](operations.md#audit-log) section of the operations guide.
+
+---
+
 ## Repositories
 
 > **Breaking change: only listed repositories are accepted.** The gateway now
@@ -234,6 +254,7 @@ pushes:
 - `admin_listen` differs from `listen`
 - `upstream.fetch_timeout` is positive and the `limits` values are not
   negative
+- `audit.anchor_interval` is not negative
 - unknown YAML keys are an error, so a typo is caught rather than ignored
 
 A typo in one team's policy file **stops the gateway coming up**, where an

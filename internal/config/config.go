@@ -35,6 +35,16 @@ type Config struct {
 	Repos    map[string]Repo `yaml:"repos"`
 	Limits   LimitsConfig    `yaml:"limits"`
 	Log      LogConfig       `yaml:"log"`
+	Audit    AuditConfig     `yaml:"audit"`
+}
+
+// AuditConfig tunes the audit log.
+type AuditConfig struct {
+	// AnchorInterval is how often serve publishes the audit log's head
+	// (entry count and hash) so `gateway audit -verify -anchors` can detect
+	// tail truncation and full rewrites. Zero disables anchoring. A `sink`
+	// setting will sit beside it when there is more than the log sink.
+	AnchorInterval time.Duration `yaml:"anchor_interval"`
 }
 
 // LimitsConfig protects the gateway from being overwhelmed by pushes.
@@ -150,6 +160,7 @@ func Default() *Config {
 		},
 		Repos: map[string]Repo{},
 		Log:   LogConfig{Level: "info", Format: "text"},
+		Audit: AuditConfig{AnchorInterval: 5 * time.Minute},
 	}
 }
 
@@ -210,6 +221,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Limits.PushesPerMinute < 0 || c.Limits.PushBurst < 0 {
 		return fmt.Errorf("limits.pushes_per_minute and limits.push_burst must not be negative")
+	}
+	if c.Audit.AnchorInterval < 0 {
+		return fmt.Errorf("audit.anchor_interval must not be negative")
 	}
 	if c.HoldExpiry < 0 {
 		return fmt.Errorf("hold_expiry must not be negative")

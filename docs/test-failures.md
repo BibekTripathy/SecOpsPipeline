@@ -122,3 +122,11 @@
   policy rules scoped to `scanner: secrets` never matched.
 - Fix: the helper `verdictFor` stamps the scanner as the pool does. No
   production code or assertion changed.
+
+## TestAuditAnchorInterval (internal/config/config_test.go), first run
+- Error: `cannot unmarshal !!int `0` into time.Duration`.
+- Suspected cause: a bug in the test. yaml.v3 rejects a bare `0` for a
+  `time.Duration` (as it already does for `hold_expiry`); the config code was
+  not at fault.
+- Fix: the test writes `0s`, and the docs say to write `0s` to disable
+  anchoring. Decoding was not changed and no assertion was weakened.

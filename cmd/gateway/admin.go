@@ -229,8 +229,12 @@ func runAudit(args []string) error {
 	fs := flagSet("audit")
 	configPath := fs.String("config", defaultConfigPath, "configuration file")
 	verify := fs.Bool("verify", false, "verify the hash chain")
+	anchors := fs.String("anchors", "", "with -verify: file of audit anchors (raw anchor JSON lines or an exported gateway log)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *anchors != "" && !*verify {
+		return fmt.Errorf("-anchors only applies with -verify")
 	}
 
 	cfg, err := config.Load(*configPath)
@@ -239,6 +243,9 @@ func runAudit(args []string) error {
 	}
 	if !*verify {
 		return fmt.Errorf("nothing to do: pass -verify")
+	}
+	if *anchors != "" {
+		return verifyWithAnchors(os.Stdout, cfg.AuditLogPath(), *anchors)
 	}
 
 	n, err := audit.Verify(cfg.AuditLogPath())

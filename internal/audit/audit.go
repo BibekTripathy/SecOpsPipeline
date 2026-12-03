@@ -251,6 +251,13 @@ func (l *Log) Close() error {
 // Verify walks the chain and returns the number of valid entries, or an error
 // naming the first entry that does not match.
 func Verify(filename string) (int, error) {
+	return walk(filename, nil)
+}
+
+// walk is Verify, calling visit (if non-nil) with the 1-based position of
+// each entry that passes. VerifyAnchors uses it to read hashes at anchored
+// positions in the same single pass.
+func walk(filename string, visit func(seq int, e Entry)) (int, error) {
 	f, err := os.Open(filename)
 	if err != nil {
 		return 0, fmt.Errorf("open audit log: %w", err)
@@ -277,8 +284,12 @@ func Verify(filename string) (int, error) {
 		if got := hashEntry(e); got != want {
 			return n, fmt.Errorf("entry %d (%s): content hash mismatch", n+1, e.PushID)
 		}
+		e.Hash = want
 		prev = want
 		n++
+		if visit != nil {
+			visit(n, e)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		return n, fmt.Errorf("read audit log: %w", err)

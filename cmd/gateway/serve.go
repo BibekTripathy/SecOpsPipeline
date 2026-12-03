@@ -210,6 +210,21 @@ func runServe(args []string) error {
 			"paths", []string{"/metrics", "/healthz", "/readyz"})
 	}
 
+	// Publish the audit head so truncation or a rewrite of the log can be
+	// detected later. Failures are logged, never fatal to pushes. The final
+	// anchor at shutdown is taken at the end of this function.
+	var anchorer *audit.Anchorer
+	anchorDone := make(chan struct{})
+	if cfg.Audit.AnchorInterval > 0 {
+		anchorer = audit.NewAnchorer(auditLog, audit.LogSink{Logger: log}, log)
+		go func() {
+			defer close(anchorDone)
+			anchorer.Run(ctx, cfg.Audit.AnchorInterval)
+		}()
+	} else {
+		close(anchorDone)
+	}
+
 	// Reclaim quarantine repositories from holds nobody reviews.
 	if cfg.HoldExpiry > 0 {
 		go runHoldExpiry(ctx, cfg, db, auditLog, pusher, log)
@@ -264,6 +279,15 @@ func runServe(args []string) error {
 	}
 	stop()
 	<-retrierDone
+	<-anchorDone
+	if anchorer != nil {
+		// ctx is cancelled by now, so use a fresh one.
+		anchorCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := anchorer.Tick(anchorCtx); err != nil {
+			log.Warn("final audit anchor failed", "error", err)
+		}
+		cancel()
+	}
 	log.Info("gateway stopped")
 	return nil
 }

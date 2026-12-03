@@ -36,3 +36,6 @@ bin/
 
 # Gateway runtime state: database, quarantine repos, audit log, reports
 data/
+
+# Built gateway binary at the repo root
+/gateway

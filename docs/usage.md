@@ -251,6 +251,7 @@ gateway review -expire 168h
 | `gateway retry [-push <id>] [-all]` | retry released pushes the upstream has not accepted yet |
 | `gateway policy -check <file>` | validate a policy file |
 | `gateway audit -verify` | verify the audit hash chain |
+| `gateway audit -verify -anchors <file>` | also check the log against published audit anchors (detects truncation and rewrites) |
 | `gateway hook pre-receive` | internal; git invokes this inside a quarantine repo |
 
 Every subcommand takes `-config`, defaulting to

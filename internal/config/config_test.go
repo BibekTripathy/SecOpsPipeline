@@ -56,3 +56,28 @@ func TestForwardRetrySettings(t *testing.T) {
 		t.Errorf("zero forward_retry_interval error = %v, want it rejected", err)
 	}
 }
+
+func TestAuditAnchorInterval(t *testing.T) {
+	load := func(yaml string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "gateway.yaml")
+		if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	cfg, err := load("listen: 127.0.0.1:8080\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Audit.AnchorInterval != 5*time.Minute {
+		t.Fatalf("default: err=%v; want 5m", err)
+	}
+	cfg, err = load("audit:\n  anchor_interval: 0s\n")
+	if err != nil || cfg.Audit.AnchorInterval != 0 {
+		t.Fatalf("0 should disable anchoring: err=%v", err)
+	}
+	if _, err := load("audit:\n  anchor_interval: -1m\n"); err == nil ||
+		!strings.Contains(err.Error(), "audit.anchor_interval") {
+		t.Fatalf("negative interval: err = %v", err)
+	}
+}

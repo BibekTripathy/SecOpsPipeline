@@ -129,6 +129,7 @@ gateway_scanner_errors_total{scanner="…"}
 gateway_scanner_seconds_total{scanner="…"}
 gateway_scan_duration_seconds_bucket{le="…"}
 gateway_held_pushes
+gateway_scan_skipped_total{reason="binary|too-large|skipped-extension"}
 secops_forward_total{result="ok|failed|abandoned"}
 secops_forward_pending
 gateway_uptime_seconds
@@ -149,6 +150,7 @@ released pushes still waiting in the [outbox](#forward-outbox).
 | `secops_forward_total{result="abandoned"}` rising | Pushes were given up on and need an operator. |
 | `gateway_held_pushes` growing | Nobody is reviewing. Held pushes are blocked pushes until someone acts. |
 | `gateway_findings_suppressed_total` climbing | The baseline is absorbing more each release — the gateway is being worked around. |
+| `gateway_scan_skipped_total` rising | Content (binary, oversized, or skip-listed files) is passing through without being searched for secrets. Check whether the policy's `on_skip` should hold or block. |
 | `gateway_scan_duration_seconds` p99 rising | Scan cost is landing in developers' push latency. |
 | `/readyz` failing | The database is unreachable; pushes will fail. |
 
@@ -249,7 +251,8 @@ held only for the write and fsync. It is advisory: it protects writers that go
 through the gateway, not an editor or a script touching the file directly.
 
 Run `gateway audit -verify` on a schedule. A chain that breaks between two
-runs tells you something touched the file.
+runs tells you something touched the file. Add `-anchors` to also catch
+truncation and rewrites; see [Anchoring](#anchoring).
 
 **Crash recovery.** A crash during an append can leave the last line torn:
 partial JSON with no trailing newline. On start (and on any later append that
@@ -268,8 +271,8 @@ crash produces; it is corruption or tampering. The gateway refuses to start
 
 ### What the hash chain does not protect against
 
-The chain detects edits and removals *in the middle* of the log. It does not
-detect:
+The chain detects edits and removals *in the middle* of the log. On its own it
+does not detect:
 
 - **Tail truncation.** Deleting the newest N entries leaves a shorter log
   whose chain is still valid. Nothing in the file says how long it should be.
@@ -278,11 +281,62 @@ detect:
 - **Deletion of the whole file.** An absent or empty log verifies as an empty
   chain.
 
-Detecting these needs the current head hash and entry count anchored somewhere
-outside the gateway's control (a separate system that the gateway's user
-cannot write). That is a separate proposal and is not implemented. Until then,
-treat `-verify` as proof against accidental damage and casual edits, and
-protect the file with filesystem permissions and off-host log shipping.
+### Anchoring
+
+Anchoring closes those gaps by keeping a copy of the log's head somewhere the
+gateway's operators cannot rewrite. While `gateway serve` runs it publishes an
+**anchor** (the entry count `seq`, the hash of that newest entry, and the time)
+at startup, every `audit.anchor_interval` (default `5m`) and once at shutdown.
+It publishes only when the head has changed, and it reads the head from the
+file under the audit lock, so entries appended by `gateway retry` and `gateway
+review` are included.
+
+The anchor is written as one structured log line through the gateway's logger:
+
+```json
+{"time":"2026-12-03T10:00:00Z","level":"INFO","msg":"audit anchor","seq":1284,"hash":"9f2c...","anchor_time":"2026-12-03T10:00:00Z"}
+```
+
+Ship gateway logs to your SIEM or syslog as you already do; that is where the
+anchors are kept. The time is `anchor_time` rather than `time` because the log
+record already uses `time` for itself. Publishing failures are logged as
+warnings and retried on the next interval; they never affect pushes.
+
+To check the log against the anchors, export the gateway log (or just the
+`audit anchor` lines) from the place it was shipped to, and run:
+
+```sh
+gateway audit -verify -anchors exported-gateway.log
+# audit log intact: 1290 entries verified, 52 anchors matched
+# latest anchor: seq 1284 (time 2026-12-03T10:00:00Z); 6 later entries are not covered by any anchor
+```
+
+The file may be the whole exported log: lines that are not anchors are
+ignored. Both `log.format: json` and `text` lines are understood, and so are
+bare anchor JSON objects (`{"seq":..,"hash":..,"time":..}`). For every anchor
+the log must hold an entry at that position with that exact hash. Otherwise
+`-verify` prints `log truncated or rewritten: anchor at seq N (time T) hash X
+not found` (or `mismatched`) and exits non-zero. A file with no anchors in it
+is an error, so a wrong file name cannot pass silently. Without `-anchors`,
+`-verify` behaves as before.
+
+What anchoring does and does not give you:
+
+- **Covered:** truncation of the tail, a full rewrite, or deletion of the log,
+  for every entry up to the **latest anchor**. `-verify` reports that anchor
+  and how many entries come after it.
+- **Not covered: the window since the last anchor.** Entries appended after it
+  can still be dropped or rewritten undetected until the next anchor is
+  published. Shorten `audit.anchor_interval` to shrink the window.
+- **Only as safe as where the logs go.** Anchors on the gateway host, or in a
+  store the gateway's operators can edit or expire, prove nothing. Ship logs
+  off-host, to a system with retention the gateway's operators cannot shorten
+  or delete from, and keep that retention at least as long as the audit log.
+- **Off when `audit.anchor_interval` is `0s`** (a bare `0` is not accepted for
+  durations). Then the three gaps above are open again.
+
+Treat `-verify` without anchors as proof against accidental damage and casual
+edits, and protect the file with filesystem permissions as well.
 
 ### SARIF reports
 
