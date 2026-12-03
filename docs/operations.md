@@ -251,6 +251,39 @@ through the gateway, not an editor or a script touching the file directly.
 Run `gateway audit -verify` on a schedule. A chain that breaks between two
 runs tells you something touched the file.
 
+**Crash recovery.** A crash during an append can leave the last line torn:
+partial JSON with no trailing newline. On start (and on any later append that
+finds one, for example after another process crashed mid-write) the gateway,
+under the file lock, moves the torn bytes to a sidecar file,
+`audit.jsonl.torn-<unix-timestamp>` next to the log, truncates the log back to
+the end of the last complete line and fsyncs. It logs a warning naming the
+sidecar. The torn entry was never fsynced, so its verdict had not taken
+effect; the next entry chains from the last good one and `gateway audit
+-verify` passes. Keep the sidecar as evidence; nothing deletes it.
+
+Only the **final, unterminated** line is repaired. A line that ends in a newline
+but does not parse, or any damaged line before the last, is not something a
+crash produces; it is corruption or tampering. The gateway refuses to start
+(or `-verify` fails) and leaves the file untouched.
+
+### What the hash chain does not protect against
+
+The chain detects edits and removals *in the middle* of the log. It does not
+detect:
+
+- **Tail truncation.** Deleting the newest N entries leaves a shorter log
+  whose chain is still valid. Nothing in the file says how long it should be.
+- **A full rewrite.** Anyone with write access to the file can alter entries
+  and recompute every hash after them; the result verifies.
+- **Deletion of the whole file.** An absent or empty log verifies as an empty
+  chain.
+
+Detecting these needs the current head hash and entry count anchored somewhere
+outside the gateway's control (a separate system that the gateway's user
+cannot write). That is a separate proposal and is not implemented. Until then,
+treat `-verify` as proof against accidental damage and casual edits, and
+protect the file with filesystem permissions and off-host log shipping.
+
 ### SARIF reports
 
 `<data_dir>/reports/<push-id>.sarif.json`, readable by GitHub code scanning,

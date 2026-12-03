@@ -14,7 +14,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -51,22 +53,156 @@ type Entry struct {
 // may append to the same file: Append takes an exclusive flock and chains from
 // the tail on disk, not from a cached hash.
 type Log struct {
-	mu sync.Mutex
-	f  *os.File
+	mu   sync.Mutex
+	f    *os.File
+	path string
+	logr *slog.Logger
 }
 
-// Open opens or creates an audit log. It reads the tail entry so a corrupt
-// log is reported up front.
-func Open(filename string) (*Log, error) {
+// Option configures Open.
+type Option func(*Log)
+
+// WithLogger sets where tail-repair warnings are written. The default is
+// slog.Default().
+func WithLogger(l *slog.Logger) Option {
+	return func(a *Log) {
+		if l != nil {
+			a.logr = l
+		}
+	}
+}
+
+// Open opens or creates an audit log. Under the file lock it repairs a torn
+// final line (see repairTail) and reads the tail entry, so any other
+// corruption is reported up front.
+func Open(filename string, opts ...Option) (*Log, error) {
 	f, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open audit log: %w", err)
 	}
-	if _, err := tailHash(f); err != nil {
+	l := &Log{f: f, path: filename, logr: slog.Default()}
+	for _, o := range opts {
+		o(l)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("lock audit log: %w", err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if _, err := l.tail(); err != nil {
 		f.Close()
 		return nil, err
 	}
-	return &Log{f: f}, nil
+	return l, nil
+}
+
+// tail repairs a torn final line, then returns the tail hash. The caller must
+// hold the file lock. Append uses it too, so a tail torn by another process
+// is repaired exactly as Open would repair it rather than chained onto.
+func (l *Log) tail() (string, error) {
+	sidecar, torn, err := repairTail(l.f, l.path)
+	if err != nil {
+		return "", err
+	}
+	if sidecar != "" {
+		l.logr.Warn("audit log ended in an incomplete line (crash during a write?); "+
+			"moved it aside and truncated the log to the last complete entry",
+			"log", l.path, "sidecar", sidecar, "torn_bytes", torn)
+	}
+	return tailHash(l.f)
+}
+
+// repairTail handles a crash mid-append. Append writes one line in a single
+// write, so a crash can leave a final line with no trailing newline. That is
+// the only damage a crash can cause, so it is the only damage repaired: the
+// torn bytes are copied to "<path>.torn-<unix-ts>" (evidence is moved, never
+// deleted), the log is truncated to the end of the last complete line and
+// fsynced. The torn entry was never acknowledged (the fsync that precedes the
+// verdict taking effect had not returned), so dropping it from the chain loses
+// no recorded decision.
+//
+// A newline-terminated line that does not parse is not a crash artifact: it
+// is corruption or tampering, and is left for tailHash and Verify to reject.
+// The caller must hold the file lock.
+func repairTail(f *os.File, path string) (sidecar string, torn int, err error) {
+	size, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return "", 0, fmt.Errorf("read audit log: %w", err)
+	}
+	if size == 0 {
+		return "", 0, nil
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, size-1); err != nil {
+		return "", 0, fmt.Errorf("read audit log: %w", err)
+	}
+	if last[0] == '\n' {
+		return "", 0, nil
+	}
+
+	// Find the end of the last complete line, scanning backwards.
+	start := int64(0)
+	const chunk = 4096
+	for off := size; off > 0 && start == 0; {
+		n := int64(chunk)
+		if n > off {
+			n = off
+		}
+		off -= n
+		part := make([]byte, n)
+		if _, err := f.ReadAt(part, off); err != nil {
+			return "", 0, fmt.Errorf("read audit log: %w", err)
+		}
+		if i := bytes.LastIndexByte(part, '\n'); i >= 0 {
+			start = off + int64(i) + 1
+		}
+	}
+
+	tornBytes := make([]byte, size-start)
+	if _, err := f.ReadAt(tornBytes, start); err != nil {
+		return "", 0, fmt.Errorf("read audit log: %w", err)
+	}
+	sidecar, err = writeSidecar(path, tornBytes)
+	if err != nil {
+		return "", 0, err
+	}
+	if err := f.Truncate(start); err != nil {
+		return "", 0, fmt.Errorf("truncate torn audit tail: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		return "", 0, fmt.Errorf("sync audit log: %w", err)
+	}
+	return sidecar, len(tornBytes), nil
+}
+
+// writeSidecar durably stores torn bytes in a new file next to the log. It
+// never overwrites: a name clash (two repairs in one second) gets a counter.
+func writeSidecar(path string, b []byte) (string, error) {
+	base := path + ".torn-" + strconv.FormatInt(time.Now().Unix(), 10)
+	for i := 0; ; i++ {
+		name := base
+		if i > 0 {
+			name += "." + strconv.Itoa(i)
+		}
+		f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("save torn audit tail: %w", err)
+		}
+		_, werr := f.Write(b)
+		if werr == nil {
+			werr = f.Sync()
+		}
+		if cerr := f.Close(); werr == nil {
+			werr = cerr
+		}
+		if werr != nil {
+			return "", fmt.Errorf("save torn audit tail: %w", werr)
+		}
+		return name, nil
+	}
 }
 
 // Append writes one entry, filling in PrevHash and Hash, and fsyncs so a
@@ -82,7 +218,7 @@ func (l *Log) Append(e Entry) (Entry, error) {
 	}
 	defer syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
 
-	prev, err := tailHash(l.f)
+	prev, err := l.tail()
 	if err != nil {
 		return e, err
 	}

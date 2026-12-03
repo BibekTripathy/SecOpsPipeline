@@ -86,3 +86,12 @@
   is meant to test.
 - Fix: the limit is 4096 bytes, above the compressed size and far below the
   decompressed size. No assertion changed.
+
+## TestOpenRepairsTornOnlyLine (internal/audit/audit_test.go), first run
+
+- Error: `open .../audit.jsonl: no such file or directory`.
+- Suspected cause: a bug in the test helper `appendRaw`, not the code. It
+  opened the log without `O_CREATE`, and in this test the log does not exist
+  before the torn line is written.
+- Fix: the helper opens with `O_CREATE`. No assertion changed; the recovery
+  code was not at fault.

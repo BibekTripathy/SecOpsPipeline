@@ -1,6 +1,7 @@
 package audit
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -189,5 +190,177 @@ func TestConcurrentAppendsAcrossProcesses(t *testing.T) {
 
 	if n, err := Verify(path); err != nil || n != procs*each {
 		t.Fatalf("Verify = %d, %v; want %d, nil", n, err, procs*each)
+	}
+}
+
+// writeChain creates a log with the given push ids and returns its path.
+func writeChain(t *testing.T, ids ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	log, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, id := range ids {
+		if _, err := log.Append(Entry{PushID: id, Verdict: "block"}); err != nil {
+			t.Fatalf("Append: %v", err)
+		}
+	}
+	log.Close()
+	return path
+}
+
+func sidecars(t *testing.T, path string) []string {
+	t.Helper()
+	m, err := filepath.Glob(path + ".torn-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func appendRaw(t *testing.T, path, s string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(s); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenRepairsTornLastLine(t *testing.T) {
+	path := writeChain(t, "one", "two")
+	good, _ := os.ReadFile(path)
+	const torn = `{"time":"2026-01-01T00:00:00Z","push_id":"thr`
+	appendRaw(t, path, torn)
+
+	log, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open on torn tail: %v", err)
+	}
+	defer log.Close()
+
+	if got, _ := os.ReadFile(path); string(got) != string(good) {
+		t.Errorf("log not truncated to last complete line:\n got %q\nwant %q", got, good)
+	}
+	sc := sidecars(t, path)
+	if len(sc) != 1 {
+		t.Fatalf("sidecars = %v, want exactly one", sc)
+	}
+	if b, _ := os.ReadFile(sc[0]); string(b) != torn {
+		t.Errorf("sidecar = %q, want the torn bytes %q", b, torn)
+	}
+	if n, err := Verify(path); err != nil || n != 2 {
+		t.Fatalf("Verify after repair = (%d, %v), want (2, nil)", n, err)
+	}
+
+	e, err := log.Append(Entry{PushID: "three", Verdict: "release"})
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if n, err := Verify(path); err != nil || n != 3 {
+		t.Errorf("Verify after append = (%d, %v), want (3, nil)", n, err)
+	}
+	// Chained from the last good entry, not from the torn one.
+	lines := strings.Split(strings.TrimSpace(string(good)), "\n")
+	var prev Entry
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if e.PrevHash != prev.Hash {
+		t.Errorf("PrevHash = %s, want %s", e.PrevHash, prev.Hash)
+	}
+}
+
+func TestOpenRepairsTornOnlyLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	appendRaw(t, path, `{"time":`)
+	log, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer log.Close()
+	if fi, _ := os.Stat(path); fi.Size() != 0 {
+		t.Errorf("log size = %d, want 0", fi.Size())
+	}
+	if len(sidecars(t, path)) != 1 {
+		t.Errorf("want one sidecar, got %v", sidecars(t, path))
+	}
+	e, err := log.Append(Entry{PushID: "first"})
+	if err != nil || e.PrevHash != GenesisHash {
+		t.Errorf("Append = (%+v, %v), want chain from genesis", e, err)
+	}
+}
+
+// A log that another process tore while this one was already open is repaired
+// by Append in the same way, not chained onto.
+func TestAppendRepairsTornTailFromOtherWriter(t *testing.T) {
+	path := writeChain(t, "one")
+	log, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	appendRaw(t, path, `{"push_id":"half`)
+
+	if _, err := log.Append(Entry{PushID: "two"}); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	if len(sidecars(t, path)) != 1 {
+		t.Errorf("want one sidecar, got %v", sidecars(t, path))
+	}
+	if n, err := Verify(path); err != nil || n != 2 {
+		t.Errorf("Verify = (%d, %v), want (2, nil)", n, err)
+	}
+}
+
+// A complete (newline-terminated) but unparseable last line cannot come from
+// a crash mid-write, since a crash cannot produce the newline after bad bytes.
+// It is corruption or tampering, so it must not be quietly repaired.
+func TestOpenRejectsTerminatedInvalidLastLine(t *testing.T) {
+	path := writeChain(t, "one")
+	appendRaw(t, path, "{not json}\n")
+	before, _ := os.ReadFile(path)
+
+	if log, err := Open(path); err == nil {
+		log.Close()
+		t.Fatal("Open succeeded on a corrupt terminated last line, want error")
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("log was modified despite the corruption")
+	}
+	if len(sidecars(t, path)) != 0 {
+		t.Error("sidecar created for a corrupt terminated line")
+	}
+	if _, err := Verify(path); err == nil {
+		t.Error("Verify passed on a corrupt last line")
+	}
+}
+
+func TestCorruptMiddleLineIsNeverRepaired(t *testing.T) {
+	path := writeChain(t, "one", "two", "three")
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(string(b), "\n")
+	lines[1] = lines[1][:len(lines[1])/2] // truncate the middle entry
+	os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
+	before, _ := os.ReadFile(path)
+
+	if _, err := Verify(path); err == nil {
+		t.Error("Verify passed with a corrupt middle line")
+	}
+	// Even with a torn tail on top, the middle damage must stay loud.
+	appendRaw(t, path, `{"push_id":"x`)
+	if log, err := Open(path); err == nil {
+		log.Close()
+	}
+	if _, err := Verify(path); err == nil {
+		t.Error("Verify passed with a corrupt middle line after tail repair")
+	}
+	after, _ := os.ReadFile(path)
+	if !strings.HasPrefix(string(before), string(after)) || len(after) == 0 {
+		t.Error("repair altered more than the final line")
 	}
 }

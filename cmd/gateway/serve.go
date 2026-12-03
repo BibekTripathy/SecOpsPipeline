@@ -106,7 +106,7 @@ func runServe(args []string) error {
 		return err
 	}
 
-	auditLog, err := audit.Open(cfg.AuditLogPath())
+	auditLog, err := audit.Open(cfg.AuditLogPath(), audit.WithLogger(log))
 	if err != nil {
 		return err
 	}
