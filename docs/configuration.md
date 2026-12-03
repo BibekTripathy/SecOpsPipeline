@@ -114,6 +114,7 @@ than a failed scan that `fail_closed` can act on.
 upstream:
   ssh_key_path: /etc/gateway/deploy_key
   known_hosts_path: /etc/gateway/known_hosts
+  forward_timeout: 2m         # bounds one attempt to push upstream
 ```
 
 This is the key the gateway forwards released pushes with, and it is the
@@ -128,6 +129,11 @@ is group- or world-readable. It never force-pushes.
 
 `known_hosts_path` pins the upstream host key. Leaving it empty disables host
 verification, which is acceptable in a lab and not in production.
+
+`forward_timeout` (default `2m`, must be positive) bounds one attempt to push
+a released push upstream. Forwarding is detached from the developer's
+connection, so a client that disconnects does not cancel delivery and this
+timeout is what keeps a hung remote from blocking it forever.
 
 ---
 

@@ -43,7 +43,6 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/sarif"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/upstream"
 )
 
 // Version is stamped into SARIF reports. Set at build time via -ldflags.
@@ -55,6 +54,13 @@ type HeldStore interface {
 	CreateHeldPush(ctx context.Context, h store.HeldPush) error
 }
 
+// Pusher forwards one ref from a quarantine repo to an upstream remote.
+// *upstream.Pusher is the production implementation; it is an interface so
+// tests can observe the context and inject failures.
+type Pusher interface {
+	Push(ctx context.Context, quarantinePath, upstreamURL, ref, newRev string) error
+}
+
 // Gateway wires the pieces together.
 type Gateway struct {
 	Config *config.Config
@@ -62,7 +68,7 @@ type Gateway struct {
 	Policies   *policy.Set
 	Scanners   *scanner.Registry
 	Quarantine *quarantine.Manager
-	Pusher     *upstream.Pusher
+	Pusher     Pusher
 	Audit      *audit.Log
 	Log        *slog.Logger
 	// Held records pushes parked by a hold verdict. Nil disables the
@@ -405,16 +411,27 @@ func (g *Gateway) writeReport(pushID, repo string, fs []finding.Finding, suppres
 	return sarif.Write(f, report)
 }
 
-// forward sends every ref the push updated to the real remote.
+// forward sends every ref the push updated to the real remote and audits
+// the outcome of each.
 //
-// A partial failure is reported rather than retried: the developer has
-// already been told the push succeeded, so the honest outcome is a loud
-// error naming exactly which refs did not land.
+// It runs on a context detached from the request: git has already told the
+// developer the push succeeded, so a client that disconnects afterwards
+// must not cancel delivery. ForwardTimeout bounds it instead.
+//
+// A partial failure is reported with an error naming the refs that did not
+// land, and each failure is audited as forward_failed.
 func (g *Gateway) forward(ctx context.Context, push *quarantine.Push, repo string, state *inflightPush) error {
 	url := g.upstreamURL(repo)
 	if url == "" {
 		g.Log.Warn("no upstream configured; push released but not forwarded", "repo", repo)
 		return nil
+	}
+
+	ctx = context.WithoutCancel(ctx)
+	if t := g.Config.Upstream.ForwardTimeout; t > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, t)
+		defer cancel()
 	}
 
 	var failed []string
@@ -429,13 +446,40 @@ func (g *Gateway) forward(ctx context.Context, push *quarantine.Push, repo strin
 		if err := g.Pusher.Push(ctx, push.Path, url, u.Ref, u.NewRev); err != nil {
 			g.Log.Error("forward ref", "repo", repo, "ref", u.Ref, "error", err)
 			failed = append(failed, u.Ref)
+			g.recordForward(push.ID, repo, state, u, "forward_failed", err)
+			g.observeForward("failed")
+			continue
 		}
+		g.recordForward(push.ID, repo, state, u, "forwarded", nil)
+		g.observeForward("ok")
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("forwarded %d of %d refs; failed: %v",
 			len(state.updates)-len(failed), len(state.updates), failed)
 	}
 	return nil
+}
+
+// recordForward audits what happened when a ref was sent upstream. The
+// verdict was already recorded and the developer already told, so a failure
+// to write this entry is logged rather than returned.
+func (g *Gateway) recordForward(pushID, repo string, state *inflightPush, u hook.RefUpdate, event string, cause error) {
+	e := audit.Entry{
+		PushID:  pushID,
+		Repo:    repo,
+		Ref:     u.Ref,
+		OldRev:  u.OldRev,
+		NewRev:  u.NewRev,
+		Actor:   state.identity.User.Username,
+		Verdict: event,
+		Attempt: 1,
+	}
+	if cause != nil {
+		e.Reasons = []string{"error: " + cause.Error()}
+	}
+	if _, err := g.Audit.Append(e); err != nil {
+		g.Log.Error("append forward audit entry", "push", pushID, "event", event, "error", err)
+	}
 }
 
 func (g *Gateway) upstreamURL(repo string) string {
@@ -579,6 +623,12 @@ func (g *Gateway) observeFindings(fs []finding.Finding) {
 	}
 	for _, f := range fs {
 		g.Metrics.ObserveFinding(f.Scanner, f.Severity.String())
+	}
+}
+
+func (g *Gateway) observeForward(result string) {
+	if g.Metrics != nil {
+		g.Metrics.ObserveForward(result)
 	}
 }
 

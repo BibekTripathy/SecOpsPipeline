@@ -129,14 +129,20 @@ gateway_scanner_errors_total{scanner="…"}
 gateway_scanner_seconds_total{scanner="…"}
 gateway_scan_duration_seconds_bucket{le="…"}
 gateway_held_pushes
+secops_forward_total{result="ok|failed|abandoned"}
 gateway_uptime_seconds
 ```
+
+`secops_forward_total` counts refs sent upstream by outcome. A push is
+reported successful to the developer before it is forwarded, so this is where
+a failed delivery shows up.
 
 ### What to alert on
 
 | Signal | Why it matters |
 |---|---|
 | `gateway_scanner_errors_total` rising | With `fail_closed`, developers are being blocked for reasons unrelated to their code. |
+| `secops_forward_total{result="failed"}` rising | Released pushes are not reaching the upstream. The developer was told it worked. |
 | `gateway_held_pushes` growing | Nobody is reviewing. Held pushes are blocked pushes until someone acts. |
 | `gateway_findings_suppressed_total` climbing | The baseline is absorbing more each release — the gateway is being worked around. |
 | `gateway_scan_duration_seconds` p99 rising | Scan cost is landing in developers' push latency. |
@@ -162,6 +168,10 @@ gateway audit -verify
 Editing or removing a past entry breaks the chain, and `-verify` names the
 first entry that does not match. Review decisions are appended too, so the
 trail shows **who released a held push**, not merely that it was held.
+
+After a release, forwarding adds one entry per ref: verdict `forwarded` when
+the ref landed upstream, or `forward_failed` with the attempt number and the
+error in `reasons`.
 
 Each entry records the push id, repo, ref, `old..new`, the actor, the verdict,
 the finding count and the rules that fired. **Findings themselves are not in

@@ -29,6 +29,7 @@ type Registry struct {
 	scannerErrors map[string]uint64 // scanner -> count
 	findings      map[string]uint64 // scanner|severity -> count
 	suppressed    uint64
+	forwards      map[string]uint64 // result -> count
 	heldPending   func() int
 
 	scanCounts  []uint64
@@ -43,6 +44,7 @@ func New() *Registry {
 		pushesTotal:   map[string]uint64{},
 		scannerErrors: map[string]uint64{},
 		findings:      map[string]uint64{},
+		forwards:      map[string]uint64{"ok": 0, "failed": 0, "abandoned": 0},
 		scannerTime:   map[string]float64{},
 		scanCounts:    make([]uint64, len(Buckets)+1),
 		startedAt:     time.Now(),
@@ -99,6 +101,14 @@ func (r *Registry) ObserveSuppressed(n int) {
 	r.suppressed += uint64(n)
 }
 
+// ObserveForward records the outcome of forwarding one ref upstream:
+// "ok", "failed" (will be retried) or "abandoned" (will not).
+func (r *Registry) ObserveForward(result string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.forwards[result]++
+}
+
 // SetHeldGauge supplies a function returning the pending review count.
 func (r *Registry) SetHeldGauge(f func() int) {
 	r.mu.Lock()
@@ -153,6 +163,11 @@ func (r *Registry) Render() string {
 	fmt.Fprintf(&b, "gateway_scan_duration_seconds_bucket{le=\"+Inf\"} %d\n", r.scanTotal)
 	fmt.Fprintf(&b, "gateway_scan_duration_seconds_sum %g\n", r.scanSum)
 	fmt.Fprintf(&b, "gateway_scan_duration_seconds_count %d\n", r.scanTotal)
+
+	writeHeader(&b, "secops_forward_total", "counter", "Refs forwarded upstream, by outcome.")
+	for _, result := range sortedKeys(r.forwards) {
+		fmt.Fprintf(&b, "secops_forward_total{result=%q} %d\n", result, r.forwards[result])
+	}
 
 	if r.heldPending != nil {
 		writeHeader(&b, "gateway_held_pushes", "gauge", "Pushes awaiting review.")

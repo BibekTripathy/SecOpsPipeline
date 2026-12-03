@@ -34,6 +34,9 @@ type Entry struct {
 	FindingCount  int      `json:"finding_count"`
 	ScannerErrors int      `json:"scanner_errors"`
 	Reasons       []string `json:"reasons,omitempty"`
+	// Attempt numbers a forward attempt, starting at 1. Zero (omitted) for
+	// verdict entries.
+	Attempt int `json:"attempt,omitempty"`
 
 	// PrevHash chains this entry to the one before it. Hash is the digest of
 	// this entry with Hash itself blanked.

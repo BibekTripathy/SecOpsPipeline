@@ -53,9 +53,22 @@ Everything below exists to preserve that property.
 11. answer the hook                            internal/gateway
       exit 0 releases, exit 1 rejects; git prints our findings
 
-12. forward a released push                    internal/upstream
-      gateway's own deploy key, never a force push
+12. forward a released push                    internal/gateway, internal/upstream
+      gateway's own deploy key, never a force push; runs on a context
+      detached from the request, bounded by upstream.forward_timeout;
+      each ref is audited as `forwarded` or `forward_failed`
 ```
+
+### Forwarding happens after the developer is told
+
+git reports success as soon as `receive-pack` returns, which is before the
+push reaches the upstream. That is a deliberate tradeoff: holding the
+developer's connection open for the upstream round trip would couple their
+push latency, and their disconnects, to a remote we do not control. The cost
+is that **the developer sees success before delivery**. The mitigation is
+that delivery is detached from the request (a disconnect cannot cancel it)
+and every outcome is visible: an audit entry per ref, and
+`secops_forward_total{result}` in the metrics.
 
 ## Why git enforces the verdict
 

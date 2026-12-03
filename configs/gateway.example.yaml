@@ -49,6 +49,9 @@ upstream:
   # the upstream remote: that is what makes the gateway unbypassable.
   ssh_key_path: ""
   known_hosts_path: ""
+  # Bounds one attempt to push a released push upstream. Forwarding does
+  # not stop if the developer disconnects, so this is its only limit.
+  forward_timeout: 2m
 
 # Repositories this gateway fronts. Push to
 # https://<listen>/<name>.git and the gateway forwards to url.

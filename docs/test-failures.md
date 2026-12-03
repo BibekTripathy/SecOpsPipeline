@@ -29,3 +29,15 @@
   already known. Fixture bug, not a detection gap.
 - Fix: the fixture deletes the branch ref before describing the push, as a
   real pre-receive push would have no ref yet. Assertions unchanged.
+
+## TestCleanPushReachesUpstream (test/e2e/push_test.go), after audited forwarding
+
+- Error: `push_test.go:42: audit verdicts = [release forwarded], want [release]`.
+- Suspected cause: the test is out of date, not the code. It asserted that a
+  clean push leaves exactly one audit entry, which was true only because the
+  forward outcome was never recorded. Recording `forwarded` / `forward_failed`
+  is the point of this change (a forward that fails must not be invisible).
+- Fix: none to the implementation. The expectation now states the new
+  contract, `[release forwarded]`, which is stricter than before: it also
+  proves a successful forward is audited. No assertion was removed or
+  loosened.

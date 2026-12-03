@@ -100,3 +100,21 @@ func TestConcurrentObservations(t *testing.T) {
 		t.Error("lost observations under concurrency")
 	}
 }
+
+func TestRendersForwardOutcomes(t *testing.T) {
+	r := New()
+	r.ObserveForward("ok")
+	r.ObserveForward("ok")
+	r.ObserveForward("failed")
+
+	out := r.Render()
+	for _, want := range []string{
+		`secops_forward_total{result="ok"} 2`,
+		`secops_forward_total{result="failed"} 1`,
+		`secops_forward_total{result="abandoned"} 0`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

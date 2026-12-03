@@ -38,8 +38,9 @@ func TestCleanPushReachesUpstream(t *testing.T) {
 	if got := h.upstreamRev("refs/heads/main"); got != want {
 		t.Errorf("upstream main = %q, want %q\npush output:\n%s", got, want, out)
 	}
-	if v := h.auditVerdicts(); len(v) != 1 || v[0] != "release" {
-		t.Errorf("audit verdicts = %v, want [release]", v)
+	// The verdict, then the forward outcome the gateway now audits.
+	if v := h.auditVerdicts(); len(v) != 2 || v[0] != "release" || v[1] != "forwarded" {
+		t.Errorf("audit verdicts = %v, want [release forwarded]", v)
 	}
 }
 

@@ -78,6 +78,10 @@ type DepsConfig struct {
 type UpstreamConfig struct {
 	SSHKeyPath     string `yaml:"ssh_key_path"`
 	KnownHostsPath string `yaml:"known_hosts_path"`
+	// ForwardTimeout bounds one attempt to push a released push upstream.
+	// Forwarding runs detached from the developer's connection, so this is
+	// the only thing that stops a hung remote holding it open forever.
+	ForwardTimeout time.Duration `yaml:"forward_timeout"`
 }
 
 // Repo maps a gateway repository name to its real remote.
@@ -110,8 +114,9 @@ func Default() *Config {
 			MaxPushBytes: 512 << 20,
 			IaC:          true,
 		},
-		Repos: map[string]Repo{},
-		Log:   LogConfig{Level: "info", Format: "text"},
+		Upstream: UpstreamConfig{ForwardTimeout: 2 * time.Minute},
+		Repos:    map[string]Repo{},
+		Log:      LogConfig{Level: "info", Format: "text"},
 	}
 }
 
@@ -151,6 +156,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Scan.Dependencies.Timeout < 0 {
 		return fmt.Errorf("scan.dependencies.timeout must not be negative")
+	}
+	if c.Upstream.ForwardTimeout <= 0 {
+		return fmt.Errorf("upstream.forward_timeout must be positive")
 	}
 	if c.HoldExpiry < 0 {
 		return fmt.Errorf("hold_expiry must not be negative")
