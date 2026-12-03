@@ -288,7 +288,12 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 			verdict = d.Verdict
 		}
 
-		g.record(ctx, state, u, d, fs, scanErrs)
+		// Fail closed: a verdict with no audit entry must not take effect,
+		// whether it releases, holds or blocks. Returning before
+		// setDecision also keeps Receive from forwarding the push.
+		if err := g.record(ctx, state, u, d, fs, scanErrs); err != nil {
+			return hook.Response{Err: "audit log unavailable; push rejected"}
+		}
 	}
 
 	decision := policy.Decision{Verdict: verdict, Reasons: reasons}
@@ -349,7 +354,7 @@ func (g *Gateway) describe(ctx context.Context, push *quarantine.Push, git gitut
 }
 
 func (g *Gateway) record(ctx context.Context, state *inflightPush, u hook.RefUpdate,
-	d policy.Decision, fs []finding.Finding, scanErrs int) {
+	d policy.Decision, fs []finding.Finding, scanErrs int) error {
 
 	if _, err := g.Audit.Append(audit.Entry{
 		PushID:        state.push.ID,
@@ -364,10 +369,12 @@ func (g *Gateway) record(ctx context.Context, state *inflightPush, u hook.RefUpd
 		Reasons:       d.Reasons,
 	}); err != nil {
 		// An unrecordable verdict is a failure of the gateway's whole
-		// purpose, so it is logged at error level even though the push
-		// itself was handled correctly.
+		// purpose, so it is logged at error level and the caller rejects
+		// the push.
 		g.Log.Error("append audit entry", "push", state.push.ID, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (g *Gateway) writeReport(pushID, repo string, fs []finding.Finding, suppressed []baseline.Suppressed, d policy.Decision) error {

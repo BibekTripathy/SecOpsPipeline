@@ -9,3 +9,14 @@
   commits are printed with no path.
 - Fix: `PushedBlobs` now skips path-less lines, since a commit is the only
   object listed without a path. Assertions were not changed.
+
+## TestDecideFailsClosedWhenAuditWriteFails/* (internal/gateway/audit_failclosed_test.go), first run
+
+- Error: `git commit` in the test's temp repo failed with `gpg: signing
+  failed: Timeout` / `fatal: failed to write commit object` (each subtest
+  waited ~60s on a pinentry prompt before failing).
+- Suspected cause: the developer's global git config has `commit.gpgsign=true`,
+  so the test's helper repo tried to sign its fixture commit. The fault was in
+  the test's setup, not in the fail-closed logic under test.
+- Fix: the test's git helper passes `-c commit.gpgsign=false`. No assertions
+  were changed.

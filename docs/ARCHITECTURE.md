@@ -47,7 +47,8 @@ Everything below exists to preserve that property.
       every rule against every finding; strictest verdict wins
 
 10. record the verdict                         internal/audit, internal/sarif
-      hash-chained log entry, plus a SARIF report per push
+      hash-chained log entry, plus a SARIF report per push;
+      fails closed: if the audit entry cannot be written, the push is rejected
 
 11. answer the hook                            internal/gateway
       exit 0 releases, exit 1 rejects; git prints our findings

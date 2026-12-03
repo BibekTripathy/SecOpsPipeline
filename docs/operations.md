@@ -168,6 +168,13 @@ the finding count and the rules that fired. **Findings themselves are not in
 the audit log** — those are in the SARIF report, so the audit log stays small
 and contains no file content.
 
+**The audit log fails closed.** The verdict is written (and fsynced) before it
+takes effect. If the entry cannot be written (disk full, read-only volume,
+closed or unwritable file), the push is rejected with `audit log unavailable;
+push rejected` whatever the verdict was, and nothing is forwarded or parked
+for review. A push is never released without an audit entry. Restore the
+log's storage and the developer can simply push again.
+
 Run `gateway audit -verify` on a schedule. A chain that breaks between two
 runs tells you something touched the file.
 
