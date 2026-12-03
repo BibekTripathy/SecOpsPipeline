@@ -139,7 +139,8 @@ The gateway checks the key's permissions at startup and refuses to run if it
 is group- or world-readable. It never force-pushes.
 
 `known_hosts_path` pins the upstream host key. Leaving it empty disables host
-verification, which is acceptable in a lab and not in production.
+verification, which is acceptable in a lab and not in production. In that case
+the gateway logs a warning at startup.
 
 `forward_timeout` (default `2m`, must be positive) bounds one attempt to push
 a released push upstream. Forwarding is detached from the developer's
@@ -251,6 +252,7 @@ pushes:
   `skip_globs`)
 - every baseline parses, and no entry matches everything
 - the deploy key exists and is not group-readable
+- a warning (not an error) when `ssh_key_path` is set without `known_hosts_path`
 - `admin_listen` differs from `listen`
 - `upstream.fetch_timeout` is positive and the `limits` values are not
   negative

@@ -249,6 +249,19 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// Warnings returns human-readable problems that do not stop the gateway
+// starting but that an operator should see in the logs. Unlike Validate,
+// nothing here is an error.
+func (c *Config) Warnings() []string {
+	var w []string
+	if c.Upstream.SSHKeyPath != "" && c.Upstream.KnownHostsPath == "" {
+		w = append(w, "upstream.ssh_key_path is set but upstream.known_hosts_path is empty: "+
+			"the upstream host key is not verified, so anyone on the network path can "+
+			"impersonate the upstream; set known_hosts_path in production")
+	}
+	return w
+}
+
 // Paths derived from DataDir, so the layout is stated in exactly one place.
 func (c *Config) DatabasePath() string  { return filepath.Join(c.DataDir, "gateway.db") }
 func (c *Config) QuarantineDir() string { return filepath.Join(c.DataDir, "quarantine") }

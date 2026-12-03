@@ -40,6 +40,9 @@ func runServe(args []string) error {
 		return err
 	}
 	log := newLogger(cfg.Log.Level, cfg.Log.Format)
+	for _, w := range cfg.Warnings() {
+		log.Warn(w)
+	}
 
 	pol := policy.Default()
 	if cfg.PolicyFile != "" {

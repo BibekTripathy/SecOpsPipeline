@@ -39,6 +39,42 @@ func TestForwardTimeoutDefaultsAndOverrides(t *testing.T) {
 	}
 }
 
+func TestWarnings(t *testing.T) {
+	const want = "upstream.known_hosts_path is empty"
+
+	tests := []struct {
+		name       string
+		sshKey     string
+		knownHosts string
+		wantWarn   bool
+	}{
+		{name: "key set, known_hosts empty", sshKey: "/etc/gateway/deploy_key", wantWarn: true},
+		{name: "both set", sshKey: "/etc/gateway/deploy_key", knownHosts: "/etc/gateway/known_hosts"},
+		{name: "neither set", wantWarn: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Upstream.SSHKeyPath = tt.sshKey
+			cfg.Upstream.KnownHostsPath = tt.knownHosts
+
+			got := cfg.Warnings()
+			if !tt.wantWarn {
+				if len(got) != 0 {
+					t.Errorf("Warnings() = %q, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 {
+				t.Fatalf("Warnings() = %q, want exactly one", got)
+			}
+			if !strings.Contains(got[0], want) {
+				t.Errorf("warning = %q, want it to mention %q", got[0], want)
+			}
+		})
+	}
+}
+
 func TestForwardRetrySettings(t *testing.T) {
 	cfg := Default()
 	if cfg.Upstream.ForwardMaxAttempts != 20 || cfg.Upstream.ForwardRetryInterval != 30*time.Second {
