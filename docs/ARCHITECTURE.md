@@ -54,9 +54,10 @@ Everything below exists to preserve that property.
       exit 0 releases, exit 1 rejects; git prints our findings
 
 12. forward a released push                    internal/gateway, internal/upstream
-      gateway's own deploy key, never a force push; runs on a context
-      detached from the request, bounded by upstream.forward_timeout;
-      each ref is audited as `forwarded` or `forward_failed`
+      gateway's own deploy key, never a force push; queued in the outbox
+      first, runs on a context detached from the request, bounded by
+      upstream.forward_timeout; each ref is audited as `forwarded`,
+      `forward_failed` or `forward_abandoned`
 ```
 
 ### Forwarding happens after the developer is told
@@ -69,6 +70,33 @@ is that **the developer sees success before delivery**. The mitigation is
 that delivery is detached from the request (a disconnect cannot cancel it)
 and every outcome is visible: an audit entry per ref, and
 `secops_forward_total{result}` in the metrics.
+
+### The forward outbox
+
+Detaching the context stops a disconnect losing a push, but a failed forward
+would still delete the quarantine repo, and the push with it. So a released
+push goes through an outbox (`pending_forwards` in `gateway.db`):
+
+1. The row is written **before** the first attempt: push id, repo, quarantine
+   path, the ref updates, attempt count, next attempt time.
+2. All refs landed: the row is deleted, then the quarantine repo.
+3. Any ref failed: the row and the quarantine repo are kept, `attempts` goes
+   up, and `next_attempt_at` is set with exponential backoff (30s doubling to
+   a one hour cap). A background retrier (`upstream.forward_retry_interval`)
+   resumes due rows, including ones left over from before a restart. Refs
+   that already landed are remembered and not sent again.
+4. The row goes **dead** (and is never deleted automatically) when the
+   upstream rejects a non-fast-forward update, when
+   `upstream.forward_max_attempts` is spent, or when its quarantine repo or
+   upstream is gone. The gateway never force-pushes: history upstream has
+   moved on from is a human decision.
+5. If the row cannot be written the push is still attempted once, and a
+   failure then keeps the quarantine repo instead of deleting the only copy.
+
+Order is preserved per `(repo, ref)`: a newer push to a ref waits while an
+older pending push to the same ref exists, so a ref never moves backwards.
+Rows are leased (`claimed_until`) before an attempt, so a retrier and an
+operator running a retry by hand cannot push the same row twice.
 
 ## Why git enforces the verdict
 

@@ -82,6 +82,12 @@ type UpstreamConfig struct {
 	// Forwarding runs detached from the developer's connection, so this is
 	// the only thing that stops a hung remote holding it open forever.
 	ForwardTimeout time.Duration `yaml:"forward_timeout"`
+	// ForwardMaxAttempts is how many times a released push is sent upstream
+	// before it is marked dead and left for an operator.
+	ForwardMaxAttempts int `yaml:"forward_max_attempts"`
+	// ForwardRetryInterval is how often the background retrier looks for
+	// pushes whose next attempt is due.
+	ForwardRetryInterval time.Duration `yaml:"forward_retry_interval"`
 }
 
 // Repo maps a gateway repository name to its real remote.
@@ -114,9 +120,13 @@ func Default() *Config {
 			MaxPushBytes: 512 << 20,
 			IaC:          true,
 		},
-		Upstream: UpstreamConfig{ForwardTimeout: 2 * time.Minute},
-		Repos:    map[string]Repo{},
-		Log:      LogConfig{Level: "info", Format: "text"},
+		Upstream: UpstreamConfig{
+			ForwardTimeout:       2 * time.Minute,
+			ForwardMaxAttempts:   20,
+			ForwardRetryInterval: 30 * time.Second,
+		},
+		Repos: map[string]Repo{},
+		Log:   LogConfig{Level: "info", Format: "text"},
 	}
 }
 
@@ -159,6 +169,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Upstream.ForwardTimeout <= 0 {
 		return fmt.Errorf("upstream.forward_timeout must be positive")
+	}
+	if c.Upstream.ForwardMaxAttempts < 1 {
+		return fmt.Errorf("upstream.forward_max_attempts must be at least 1")
+	}
+	if c.Upstream.ForwardRetryInterval <= 0 {
+		return fmt.Errorf("upstream.forward_retry_interval must be positive")
 	}
 	if c.HoldExpiry < 0 {
 		return fmt.Errorf("hold_expiry must not be negative")

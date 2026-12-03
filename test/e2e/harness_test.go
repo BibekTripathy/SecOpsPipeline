@@ -134,6 +134,7 @@ func (h *harness) start(policies *policy.Set) {
 		Pusher:     &upstream.Pusher{},
 		Audit:      auditLog,
 		Held:       db,
+		Forwards:   db,
 		Log:        testLogger(t),
 		BinaryPath: buildGatewayBinary(t),
 	})

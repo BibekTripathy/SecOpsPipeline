@@ -69,10 +69,9 @@ func At(path string) Repo { return Repo{Path: path} }
 
 // env builds the environment for a plumbing command.
 func (r Repo) env() []string {
-	if r.ObjectDir == "" && r.AlternateObjectDirs == "" {
-		return nil
-	}
-	env := os.Environ()
+	// LC_ALL=C keeps git's messages in English, which callers match on
+	// (for example to recognise a non-fast-forward rejection).
+	env := append(os.Environ(), "LC_ALL=C")
 	if r.ObjectDir != "" {
 		env = append(env, "GIT_OBJECT_DIRECTORY="+r.ObjectDir)
 	}

@@ -118,3 +118,14 @@ func TestRendersForwardOutcomes(t *testing.T) {
 		}
 	}
 }
+
+func TestRendersForwardPendingGauge(t *testing.T) {
+	r := New()
+	if strings.Contains(r.Render(), "secops_forward_pending") {
+		t.Error("gauge rendered before a source was set")
+	}
+	r.SetForwardGauge(func() int { return 4 })
+	if out := r.Render(); !strings.Contains(out, "secops_forward_pending 4") {
+		t.Errorf("missing gauge in:\n%s", out)
+	}
+}

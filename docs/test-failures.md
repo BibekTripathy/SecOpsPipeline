@@ -41,3 +41,14 @@
   contract, `[release forwarded]`, which is stricter than before: it also
   proves a successful forward is audited. No assertion was removed or
   loosened.
+
+## TestFailedForwardKeepsQuarantineAndRow and five more (internal/gateway/outbox_test.go), first run
+
+- Error: rows read back with `State:` empty, so the retry and ordering tests
+  failed (for example `want pending, 1 attempt, the error`, `outcomes = [],
+  want one forwarded on attempt 2`, `ForwardByID(b-newer): not found`).
+- Suspected cause: a bug in the new code, not in the tests. `release` built
+  the outbox row without a `State`, and the update after a failed attempt
+  then wrote an empty state, which no query matches as pending.
+- Fix: `release` sets `State: store.ForwardPending` when it creates the row.
+  The tests were not changed.

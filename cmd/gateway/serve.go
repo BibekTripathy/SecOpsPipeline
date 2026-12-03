@@ -152,6 +152,14 @@ func runServe(args []string) error {
 		return len(held)
 	})
 
+	reg.SetForwardGauge(func() int {
+		n, err := db.CountForwards(context.Background(), store.ForwardPending)
+		if err != nil {
+			return -1
+		}
+		return n
+	})
+
 	g := gateway.New(&gateway.Gateway{
 		Config:     cfg,
 		Policies:   policies,
@@ -160,6 +168,7 @@ func runServe(args []string) error {
 		Pusher:     pusher,
 		Audit:      auditLog,
 		Held:       db,
+		Forwards:   db,
 		Baselines:  baselines,
 		Metrics:    reg,
 		Log:        log,
@@ -203,6 +212,14 @@ func runServe(args []string) error {
 		go runHoldExpiry(ctx, cfg, db, auditLog, pusher, log)
 	}
 
+	// Deliver released pushes the upstream has not accepted yet, including
+	// any left pending by a previous run.
+	retrierDone := make(chan struct{})
+	go func() {
+		defer close(retrierDone)
+		g.Outbox().Run(ctx, cfg.Upstream.ForwardRetryInterval)
+	}()
+
 	httpSrv := &http.Server{
 		Addr: cfg.Listen,
 		Handler: &githttp.Server{
@@ -237,6 +254,8 @@ func runServe(args []string) error {
 	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)
 	}
+	stop()
+	<-retrierDone
 	log.Info("gateway stopped")
 	return nil
 }

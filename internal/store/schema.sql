@@ -53,3 +53,28 @@ CREATE TABLE IF NOT EXISTS held_pushes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_held_state ON held_pushes(state, created_at);
+
+-- Released pushes not yet accepted by the upstream (the forward outbox).
+-- A row is written before the first forward attempt and deleted once every
+-- ref has landed, so a push the developer was told succeeded is never lost.
+-- `dead` rows are kept for an operator: they are never deleted
+-- automatically. The quarantine repo behind quarantine_path is kept while
+-- the row exists.
+CREATE TABLE IF NOT EXISTS pending_forwards (
+    push_id          TEXT PRIMARY KEY,       -- the quarantine push id
+    repo             TEXT NOT NULL,
+    quarantine_path  TEXT NOT NULL,
+    actor            TEXT NOT NULL DEFAULT '',
+    refs_json        TEXT NOT NULL,          -- ref updates, each with a done flag
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT NOT NULL DEFAULT '',
+    next_attempt_at  TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    -- pending | dead
+    state            TEXT NOT NULL DEFAULT 'pending',
+    -- Lease: a worker claims a row by setting this to a future time, so two
+    -- workers (or a worker and the CLI) never push the same row at once.
+    claimed_until    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_forwards_state ON pending_forwards(state, created_at);

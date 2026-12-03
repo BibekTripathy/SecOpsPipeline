@@ -130,12 +130,14 @@ gateway_scanner_seconds_total{scanner="…"}
 gateway_scan_duration_seconds_bucket{le="…"}
 gateway_held_pushes
 secops_forward_total{result="ok|failed|abandoned"}
+secops_forward_pending
 gateway_uptime_seconds
 ```
 
 `secops_forward_total` counts refs sent upstream by outcome. A push is
 reported successful to the developer before it is forwarded, so this is where
-a failed delivery shows up.
+a failed delivery shows up. `secops_forward_pending` is the number of
+released pushes still waiting in the [outbox](#forward-outbox).
 
 ### What to alert on
 
@@ -143,6 +145,8 @@ a failed delivery shows up.
 |---|---|
 | `gateway_scanner_errors_total` rising | With `fail_closed`, developers are being blocked for reasons unrelated to their code. |
 | `secops_forward_total{result="failed"}` rising | Released pushes are not reaching the upstream. The developer was told it worked. |
+| `secops_forward_pending` not draining | The upstream is down or rejecting pushes; the pushes are safe but undelivered. |
+| `secops_forward_total{result="abandoned"}` rising | Pushes were given up on and need an operator. |
 | `gateway_held_pushes` growing | Nobody is reviewing. Held pushes are blocked pushes until someone acts. |
 | `gateway_findings_suppressed_total` climbing | The baseline is absorbing more each release — the gateway is being worked around. |
 | `gateway_scan_duration_seconds` p99 rising | Scan cost is landing in developers' push latency. |
@@ -151,6 +155,41 @@ a failed delivery shows up.
 A sudden **drop** in `gateway_findings_total` is worth attention too. It
 usually means a rule stopped matching, not that everyone started writing
 safer code.
+
+---
+
+## Forward outbox
+
+The developer sees success when git's `receive-pack` returns, which is
+**before** the push reaches the upstream. That is the tradeoff: they are told
+it worked before delivery. In exchange, delivery is durable and visible. A
+released push is recorded in the outbox (the `pending_forwards` table) before
+the first attempt and removed only once every ref has landed.
+
+If the upstream is down, the push is kept and retried automatically: every
+`forward_retry_interval`, with exponential backoff from 30s to one hour,
+until `forward_max_attempts`. Each attempt writes an audit entry
+(`forwarded`, or `forward_failed` with the attempt number and error). Pushes
+to the same ref are delivered oldest first.
+
+**Dead rows.** A push is marked dead, with a `forward_abandoned` audit entry
+saying why, when:
+
+- the upstream rejects it as a non-fast-forward (someone else moved the ref;
+  the gateway never force-pushes),
+- `forward_max_attempts` is spent, or
+- its quarantine repo or its repo's upstream is gone.
+
+Dead rows and their quarantine repos are **never deleted automatically**:
+they hold commits the developer believes were delivered. Resolve each one by
+hand (for a non-fast-forward, the developer rebases and pushes again) and
+re-queue it once the cause is fixed.
+
+**Disk usage.** Every undelivered push keeps its quarantine repo under
+`quarantine/pushes/` until it is delivered, so a long outage grows that
+directory by the size of each push released during it, and dead rows keep
+theirs indefinitely. Watch `secops_forward_pending`, and clear dead rows
+rather than letting them accumulate.
 
 ---
 
@@ -207,8 +246,8 @@ Back up `data_dir`. In order of how much it hurts to lose:
 | Path | Why |
 |---|---|
 | `audit.jsonl` | The record of every verdict ever reached. Not reconstructible. |
-| `quarantine/pushes/` | Objects of pushes awaiting review. Losing these means they can never be approved. |
-| `gateway.db` | Users, tokens, the held-push queue. Tokens can be reissued; the queue cannot. |
+| `quarantine/pushes/` | Objects of pushes awaiting review, and of released pushes not yet delivered. Losing these means held pushes can never be approved and queued ones are lost. |
+| `gateway.db` | Users, tokens, the held-push queue and the forward outbox. Tokens can be reissued; the queues cannot. |
 | `reports/` | Useful history, but regenerable in principle. |
 | `quarantine/mirrors/` | Caches of upstream. Safe to lose; they refetch. |
 | `advisories/` | Cache. Safe to lose. |
@@ -228,7 +267,8 @@ not** — a push being scanned when the process dies is simply rejected, which
 is the safe outcome. Drain by stopping accepting pushes first if you care.
 
 Held pushes are keyed by quarantine path on disk, so they remain approvable
-across a restart.
+across a restart. Released pushes still in the forward outbox are resumed by
+the retrier's first pass after startup.
 
 ---
 

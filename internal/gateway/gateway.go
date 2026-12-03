@@ -71,6 +71,9 @@ type Gateway struct {
 	Pusher     Pusher
 	Audit      *audit.Log
 	Log        *slog.Logger
+	// Forwards queues released pushes until the upstream accepts them. Nil
+	// still forwards once, but a failure cannot be retried.
+	Forwards ForwardStore
 	// Held records pushes parked by a hold verdict. Nil disables the
 	// hold flow, and a hold then behaves as a block.
 	Held HeldStore
@@ -165,13 +168,7 @@ func (g *Gateway) Receive(ctx context.Context, id auth.Identity, repo string, bo
 		return nil
 
 	case state.decision.Verdict == policy.Release:
-		if err := g.forward(ctx, push, repo, state); err != nil {
-			// The developer already saw success from git. Loud logging is
-			// the only honest signal left.
-			g.Log.Error("released push failed to reach upstream",
-				"push", push.ID, "repo", repo, "error", err)
-		}
-		push.Close()
+		g.release(ctx, push, repo, state)
 
 	case state.decision.Verdict == policy.Hold:
 		// The quarantine repo is kept: approving the push later means
@@ -411,30 +408,30 @@ func (g *Gateway) writeReport(pushID, repo string, fs []finding.Finding, suppres
 	return sarif.Write(f, report)
 }
 
-// forward sends every ref the push updated to the real remote and audits
-// the outcome of each.
+// release hands a released push to the outbox.
 //
-// It runs on a context detached from the request: git has already told the
-// developer the push succeeded, so a client that disconnects afterwards
-// must not cancel delivery. ForwardTimeout bounds it instead.
-//
-// A partial failure is reported with an error naming the refs that did not
-// land, and each failure is audited as forward_failed.
-func (g *Gateway) forward(ctx context.Context, push *quarantine.Push, repo string, state *inflightPush) error {
-	url := g.upstreamURL(repo)
-	if url == "" {
+// The row is written before the first attempt, so a push git has already
+// reported as successful survives a failed or interrupted forward. Delivery
+// runs on a context detached from the request: a client that disconnects
+// after success must not cancel it. If the row cannot be written the push is
+// still attempted, but a failure then leaves the quarantine repo on disk
+// rather than deleting the only copy.
+func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo string, state *inflightPush) {
+	if g.upstreamURL(repo) == "" {
 		g.Log.Warn("no upstream configured; push released but not forwarded", "repo", repo)
-		return nil
+		push.Close()
+		return
 	}
 
-	ctx = context.WithoutCancel(ctx)
-	if t := g.Config.Upstream.ForwardTimeout; t > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, t)
-		defer cancel()
+	row := store.PendingForward{
+		PushID:         push.ID,
+		Repo:           repo,
+		QuarantinePath: push.Path,
+		Actor:          state.identity.User.Username,
+		State:          store.ForwardPending,
+		CreatedAt:      time.Now(),
 	}
-
-	var failed []string
+	row.NextAttemptAt = row.CreatedAt
 	for _, u := range state.updates {
 		if u.NewRev == gitutil.ZeroOID {
 			// A deletion. The gateway does not propagate ref deletions:
@@ -443,42 +440,34 @@ func (g *Gateway) forward(ctx context.Context, push *quarantine.Push, repo strin
 			g.Log.Warn("ref deletion not forwarded", "repo", repo, "ref", u.Ref)
 			continue
 		}
-		if err := g.Pusher.Push(ctx, push.Path, url, u.Ref, u.NewRev); err != nil {
-			g.Log.Error("forward ref", "repo", repo, "ref", u.Ref, "error", err)
-			failed = append(failed, u.Ref)
-			g.recordForward(push.ID, repo, state, u, "forward_failed", err)
-			g.observeForward("failed")
-			continue
-		}
-		g.recordForward(push.ID, repo, state, u, "forwarded", nil)
-		g.observeForward("ok")
+		row.Refs = append(row.Refs, store.ForwardRef{Ref: u.Ref, OldRev: u.OldRev, NewRev: u.NewRev})
 	}
-	if len(failed) > 0 {
-		return fmt.Errorf("forwarded %d of %d refs; failed: %v",
-			len(state.updates)-len(failed), len(state.updates), failed)
+	if len(row.Refs) == 0 {
+		push.Close()
+		return
 	}
-	return nil
-}
 
-// recordForward audits what happened when a ref was sent upstream. The
-// verdict was already recorded and the developer already told, so a failure
-// to write this entry is logged rather than returned.
-func (g *Gateway) recordForward(pushID, repo string, state *inflightPush, u hook.RefUpdate, event string, cause error) {
-	e := audit.Entry{
-		PushID:  pushID,
-		Repo:    repo,
-		Ref:     u.Ref,
-		OldRev:  u.OldRev,
-		NewRev:  u.NewRev,
-		Actor:   state.identity.User.Username,
-		Verdict: event,
-		Attempt: 1,
+	tracked := g.Forwards != nil
+	if tracked {
+		if err := g.Forwards.CreateForward(ctx, row); err != nil {
+			g.Log.Error("queue released push; forwarding once without a retry record",
+				"push", push.ID, "repo", repo, "error", err)
+			tracked = false
+		}
+	} else {
+		g.Log.Warn("no forward store configured; a failed forward will not be retried", "push", push.ID)
 	}
-	if cause != nil {
-		e.Reasons = []string{"error: " + cause.Error()}
-	}
-	if _, err := g.Audit.Append(e); err != nil {
-		g.Log.Error("append forward audit entry", "push", pushID, "event", event, "error", err)
+
+	out := g.Outbox().Attempt(context.WithoutCancel(ctx), row, tracked)
+	switch out.Result {
+	case ResultForwarded:
+	case ResultSkipped:
+		g.Log.Info("released push queued behind an earlier one", "push", push.ID, "repo", repo, "detail", out.Detail)
+	default:
+		// The developer already saw success from git; the audit trail and
+		// the outbox are how the failure stays visible.
+		g.Log.Error("released push has not reached upstream",
+			"push", push.ID, "repo", repo, "result", out.Result, "detail", out.Detail)
 	}
 }
 
@@ -623,12 +612,6 @@ func (g *Gateway) observeFindings(fs []finding.Finding) {
 	}
 	for _, f := range fs {
 		g.Metrics.ObserveFinding(f.Scanner, f.Severity.String())
-	}
-}
-
-func (g *Gateway) observeForward(result string) {
-	if g.Metrics != nil {
-		g.Metrics.ObserveForward(result)
 	}
 }
 

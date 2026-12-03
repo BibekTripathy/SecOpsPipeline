@@ -7,11 +7,18 @@ package upstream
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
 )
+
+// ErrNonFastForward is returned when the upstream refuses a ref because it
+// has moved on. Retrying cannot help and the gateway never force-pushes, so
+// callers should treat it as final.
+var ErrNonFastForward = errors.New("upstream rejected a non-fast-forward update")
 
 // Pusher forwards refs from a quarantine repo to an upstream remote.
 type Pusher struct {
@@ -37,9 +44,20 @@ func (p *Pusher) Push(ctx context.Context, quarantinePath, upstreamURL, ref, new
 		}
 	}
 	if _, err := gitutil.Run(ctx, gitutil.At(quarantinePath), args...); err != nil {
+		if isNonFastForward(err) {
+			return fmt.Errorf("forward %s to upstream: %w: %w", ref, ErrNonFastForward, err)
+		}
 		return fmt.Errorf("forward %s to upstream: %w", ref, err)
 	}
 	return nil
+}
+
+// isNonFastForward recognises git's rejection of a push that would not be a
+// fast-forward. "fetch first" is how git words it when the remote has
+// commits the pusher lacks.
+func isNonFastForward(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first")
 }
 
 func (p *Pusher) sshCommand() string {

@@ -38,3 +38,21 @@ func TestForwardTimeoutDefaultsAndOverrides(t *testing.T) {
 		t.Errorf("zero forward_timeout error = %v, want it rejected", err)
 	}
 }
+
+func TestForwardRetrySettings(t *testing.T) {
+	cfg := Default()
+	if cfg.Upstream.ForwardMaxAttempts != 20 || cfg.Upstream.ForwardRetryInterval != 30*time.Second {
+		t.Errorf("defaults = %d attempts, %v interval; want 20, 30s",
+			cfg.Upstream.ForwardMaxAttempts, cfg.Upstream.ForwardRetryInterval)
+	}
+
+	cfg.Upstream.ForwardMaxAttempts = 0
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "forward_max_attempts") {
+		t.Errorf("zero forward_max_attempts error = %v, want it rejected", err)
+	}
+	cfg = Default()
+	cfg.Upstream.ForwardRetryInterval = 0
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "forward_retry_interval") {
+		t.Errorf("zero forward_retry_interval error = %v, want it rejected", err)
+	}
+}

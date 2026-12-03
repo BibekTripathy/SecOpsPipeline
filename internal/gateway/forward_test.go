@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,10 +20,12 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/quarantine"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
 // fakePusher records what each Push saw and fails the refs it is told to.
 type fakePusher struct {
+	mu       sync.Mutex
 	failRefs map[string]error
 	pushed   []string
 	ctxErr   []error
@@ -30,6 +33,8 @@ type fakePusher struct {
 }
 
 func (f *fakePusher) Push(ctx context.Context, _, _, ref, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.ctxErr = append(f.ctxErr, ctx.Err())
 	_, hasDeadline := ctx.Deadline()
 	f.deadline = append(f.deadline, hasDeadline)
@@ -38,6 +43,22 @@ func (f *fakePusher) Push(ctx context.Context, _, _, ref, _ string) error {
 	}
 	f.pushed = append(f.pushed, ref)
 	return nil
+}
+
+// fail makes every push of ref fail with err; a nil err makes it succeed.
+func (f *fakePusher) fail(ref string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failRefs == nil {
+		f.failRefs = map[string]error{}
+	}
+	f.failRefs[ref] = err
+}
+
+func (f *fakePusher) pushedRefs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.pushed...)
 }
 
 func readAudit(t *testing.T, path string) []audit.Entry {
@@ -59,7 +80,7 @@ func readAudit(t *testing.T, path string) []audit.Entry {
 	return out
 }
 
-func newForwardGateway(t *testing.T, p Pusher) (*Gateway, string) {
+func newForwardGateway(t *testing.T, p Pusher) (*Gateway, *store.DB, string) {
 	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
 	log, err := audit.Open(logPath)
@@ -67,18 +88,27 @@ func newForwardGateway(t *testing.T, p Pusher) (*Gateway, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { log.Close() })
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "gateway.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
 	cfg := &config.Config{
-		Repos:    map[string]config.Repo{"acme/api": {URL: "git@example.com:acme/api.git"}},
-		Upstream: config.UpstreamConfig{ForwardTimeout: time.Minute},
+		Repos: map[string]config.Repo{"acme/api": {URL: "git@example.com:acme/api.git"}},
+		Upstream: config.UpstreamConfig{
+			ForwardTimeout:     time.Minute,
+			ForwardMaxAttempts: 3,
+		},
 	}
 	g := New(&Gateway{
-		Config:  cfg,
-		Pusher:  p,
-		Audit:   log,
-		Metrics: metrics.New(),
-		Log:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Config:   cfg,
+		Pusher:   p,
+		Audit:    log,
+		Forwards: db,
+		Metrics:  metrics.New(),
+		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
-	return g, logPath
+	return g, db, logPath
 }
 
 func forwardState(refs ...string) *inflightPush {
@@ -91,19 +121,18 @@ func forwardState(refs ...string) *inflightPush {
 
 // A client that disconnects after git reported success cancels the request
 // context. Forwarding must carry on regardless, and stay bounded.
-func TestForwardSurvivesCancelledRequestContext(t *testing.T) {
+func TestReleaseSurvivesCancelledRequestContext(t *testing.T) {
 	p := &fakePusher{}
-	g, _ := newForwardGateway(t, p)
+	g, db, _ := newForwardGateway(t, p)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
 	push := &quarantine.Push{ID: "p1", Repo: "acme/api", Path: t.TempDir()}
-	if err := g.forward(ctx, push, "acme/api", forwardState("refs/heads/main")); err != nil {
-		t.Fatalf("forward: %v", err)
-	}
-	if len(p.pushed) != 1 {
-		t.Fatalf("pushed %v, want the one ref", p.pushed)
+	g.release(ctx, push, "acme/api", forwardState("refs/heads/main"))
+
+	if got := p.pushedRefs(); len(got) != 1 {
+		t.Fatalf("pushed %v, want the one ref", got)
 	}
 	if p.ctxErr[0] != nil {
 		t.Errorf("Pusher saw a cancelled context: %v", p.ctxErr[0])
@@ -111,23 +140,27 @@ func TestForwardSurvivesCancelledRequestContext(t *testing.T) {
 	if !p.deadline[0] {
 		t.Errorf("Pusher context has no deadline; forward_timeout was not applied")
 	}
+	if _, err := os.Stat(push.Path); !os.IsNotExist(err) {
+		t.Errorf("quarantine repo should be removed after delivery, stat err = %v", err)
+	}
+	if n, _ := db.CountForwards(context.Background(), store.ForwardPending); n != 0 {
+		t.Errorf("%d rows left after a successful forward", n)
+	}
 }
 
-func TestForwardAuditsEachOutcome(t *testing.T) {
-	p := &fakePusher{failRefs: map[string]error{"refs/heads/bad": errors.New("connection reset")}}
-	g, logPath := newForwardGateway(t, p)
+func TestReleaseAuditsEachOutcome(t *testing.T) {
+	p := &fakePusher{}
+	p.fail("refs/heads/bad", errors.New("connection reset"))
+	g, _, logPath := newForwardGateway(t, p)
 
 	push := &quarantine.Push{ID: "p1", Repo: "acme/api", Path: t.TempDir()}
-	err := g.forward(context.Background(), push, "acme/api", forwardState("refs/heads/good", "refs/heads/bad"))
-	if err == nil || !strings.Contains(err.Error(), "refs/heads/bad") {
-		t.Fatalf("forward error = %v, want it to name the failed ref", err)
-	}
+	g.release(context.Background(), push, "acme/api", forwardState("refs/heads/good", "refs/heads/bad"))
 
 	entries := readAudit(t, logPath)
 	if len(entries) != 2 {
 		t.Fatalf("got %d audit entries, want 2: %+v", len(entries), entries)
 	}
-	if e := entries[0]; e.Verdict != "forwarded" || e.Ref != "refs/heads/good" || e.PushID != "p1" || e.Attempt != 1 {
+	if e := entries[0]; e.Verdict != "forwarded" || e.Ref != "refs/heads/good" || e.PushID != "p1" || e.Attempt != 1 || e.Actor != "dev" {
 		t.Errorf("success entry = %+v", e)
 	}
 	e := entries[1]

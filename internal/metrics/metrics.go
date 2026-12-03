@@ -31,6 +31,7 @@ type Registry struct {
 	suppressed    uint64
 	forwards      map[string]uint64 // result -> count
 	heldPending   func() int
+	forwardQueue  func() int
 
 	scanCounts  []uint64
 	scanSum     float64
@@ -116,6 +117,14 @@ func (r *Registry) SetHeldGauge(f func() int) {
 	r.heldPending = f
 }
 
+// SetForwardGauge supplies a function returning how many released pushes
+// are still waiting to be accepted upstream.
+func (r *Registry) SetForwardGauge(f func() int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.forwardQueue = f
+}
+
 // Handler serves the metrics endpoint.
 func (r *Registry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -172,6 +181,11 @@ func (r *Registry) Render() string {
 	if r.heldPending != nil {
 		writeHeader(&b, "gateway_held_pushes", "gauge", "Pushes awaiting review.")
 		fmt.Fprintf(&b, "gateway_held_pushes %d\n", r.heldPending())
+	}
+
+	if r.forwardQueue != nil {
+		writeHeader(&b, "secops_forward_pending", "gauge", "Released pushes not yet accepted upstream.")
+		fmt.Fprintf(&b, "secops_forward_pending %d\n", r.forwardQueue())
 	}
 
 	writeHeader(&b, "gateway_uptime_seconds", "gauge", "Seconds since the gateway started.")

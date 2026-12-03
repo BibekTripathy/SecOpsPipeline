@@ -52,6 +52,11 @@ upstream:
   # Bounds one attempt to push a released push upstream. Forwarding does
   # not stop if the developer disconnects, so this is its only limit.
   forward_timeout: 2m
+  # A released push the upstream does not accept is kept and retried with
+  # exponential backoff, up to this many attempts, then marked dead.
+  forward_max_attempts: 20
+  # How often the background retrier looks for pushes that are due.
+  forward_retry_interval: 30s
 
 # Repositories this gateway fronts. Push to
 # https://<listen>/<name>.git and the gateway forwards to url.

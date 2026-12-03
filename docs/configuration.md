@@ -55,13 +55,14 @@ network.
 
 ```
 data/
-├── gateway.db              users, tokens, held pushes
+├── gateway.db              users, tokens, held pushes, forward outbox
 ├── audit.jsonl             hash-chained verdict log
 ├── hook.sock               unix socket the pre-receive hook calls back on
 ├── advisories/             cached OSV records
 ├── quarantine/
 │   ├── mirrors/            persistent mirrors of upstream remotes
-│   └── pushes/             per-push bare repos, deleted after a verdict
+│   └── pushes/             per-push bare repos, deleted after a verdict;
+│                           kept for held pushes and undelivered releases
 └── reports/                SARIF, one per push
 ```
 
@@ -115,6 +116,8 @@ upstream:
   ssh_key_path: /etc/gateway/deploy_key
   known_hosts_path: /etc/gateway/known_hosts
   forward_timeout: 2m         # bounds one attempt to push upstream
+  forward_max_attempts: 20    # then the push is marked dead
+  forward_retry_interval: 30s # how often due retries are looked for
 ```
 
 This is the key the gateway forwards released pushes with, and it is the
@@ -134,6 +137,16 @@ verification, which is acceptable in a lab and not in production.
 a released push upstream. Forwarding is detached from the developer's
 connection, so a client that disconnects does not cancel delivery and this
 timeout is what keeps a hung remote from blocking it forever.
+
+`forward_max_attempts` (default `20`, at least 1) is how many times a released
+push is sent upstream before it is marked **dead** and left for an operator.
+Attempts back off exponentially from 30s, capped at one hour, so the default
+spans roughly a day. A non-fast-forward rejection is final immediately and
+does not use the budget: the gateway never force-pushes.
+
+`forward_retry_interval` (default `30s`, must be positive) is how often the
+background retrier wakes to look for pushes whose next attempt is due. It
+bounds how late a retry can be, not how often one happens.
 
 ---
 
