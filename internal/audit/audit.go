@@ -8,12 +8,15 @@ package audit
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -44,37 +47,49 @@ type Entry struct {
 	Hash     string `json:"hash"`
 }
 
-// Log appends entries to a file.
+// Log appends entries to a file. Several Logs, in this or other processes,
+// may append to the same file: Append takes an exclusive flock and chains from
+// the tail on disk, not from a cached hash.
 type Log struct {
-	mu   sync.Mutex
-	f    *os.File
-	last string
+	mu sync.Mutex
+	f  *os.File
 }
 
-// Open opens or creates an audit log and reads the tail hash so a restart
-// continues the existing chain.
+// Open opens or creates an audit log. It reads the tail entry so a corrupt
+// log is reported up front.
 func Open(filename string) (*Log, error) {
-	last, err := tailHash(filename)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open audit log: %w", err)
 	}
-	return &Log{f: f, last: last}, nil
+	if _, err := tailHash(f); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return &Log{f: f}, nil
 }
 
 // Append writes one entry, filling in PrevHash and Hash, and fsyncs so a
-// verdict is durable before the push is forwarded or rejected.
+// verdict is durable before the push is forwarded or rejected. It holds an
+// exclusive advisory lock (released on return) so concurrent writers never
+// chain from a stale tail.
 func (l *Log) Append(e Entry) (Entry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if err := syscall.Flock(int(l.f.Fd()), syscall.LOCK_EX); err != nil {
+		return e, fmt.Errorf("lock audit log: %w", err)
+	}
+	defer syscall.Flock(int(l.f.Fd()), syscall.LOCK_UN)
+
+	prev, err := tailHash(l.f)
+	if err != nil {
+		return e, err
+	}
 	if e.Time.IsZero() {
 		e.Time = time.Now().UTC()
 	}
-	e.PrevHash = l.last
+	e.PrevHash = prev
 	e.Hash = ""
 	e.Hash = hashEntry(e)
 
@@ -88,7 +103,6 @@ func (l *Log) Append(e Entry) (Entry, error) {
 	if err := l.f.Sync(); err != nil {
 		return e, fmt.Errorf("sync audit log: %w", err)
 	}
-	l.last = e.Hash
 	return e, nil
 }
 
@@ -146,29 +160,44 @@ func hashEntry(e Entry) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// tailHash returns the hash of the last entry, or GenesisHash for a new log.
-func tailHash(filename string) (string, error) {
-	f, err := os.Open(filename)
-	if os.IsNotExist(err) {
-		return GenesisHash, nil
-	}
+// tailHash returns the hash of the last entry in f, or GenesisHash for an
+// empty log. It reads backwards from the end, so cost does not grow with the
+// log. A last line that is not a valid entry is an error.
+func tailHash(f *os.File) (string, error) {
+	size, err := f.Seek(0, io.SeekEnd)
 	if err != nil {
 		return "", fmt.Errorf("read audit log: %w", err)
 	}
-	defer f.Close()
-
-	last := GenesisHash
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		if len(sc.Bytes()) == 0 {
-			continue
+	const chunk = 4096
+	var buf []byte // the file's tail, from off to the end
+	off := size
+	for {
+		trimmed := bytes.TrimRight(buf, "\r\n")
+		if i := bytes.LastIndexByte(trimmed, '\n'); i >= 0 {
+			buf = trimmed[i+1:]
+			break
 		}
-		var e Entry
-		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return "", fmt.Errorf("corrupt audit log: %w", err)
+		if off == 0 {
+			buf = trimmed
+			break
 		}
-		last = e.Hash
+		n := int64(chunk)
+		if n > off {
+			n = off
+		}
+		off -= n
+		part := make([]byte, n)
+		if _, err := f.ReadAt(part, off); err != nil {
+			return "", fmt.Errorf("read audit log: %w", err)
+		}
+		buf = append(part, buf...)
 	}
-	return last, sc.Err()
+	if len(bytes.TrimSpace(buf)) == 0 {
+		return GenesisHash, nil
+	}
+	var e Entry
+	if err := json.Unmarshal(buf, &e); err != nil {
+		return "", fmt.Errorf("corrupt audit log: %w", err)
+	}
+	return e.Hash, nil
 }

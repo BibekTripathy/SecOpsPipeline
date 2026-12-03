@@ -1,9 +1,13 @@
 package audit
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -78,5 +82,112 @@ func TestVerifyDetectsDeletedEntry(t *testing.T) {
 
 	if _, err := Verify(path); err == nil {
 		t.Error("Verify returned nil after an entry was removed, want error")
+	}
+}
+
+func TestTwoLogsInterleaveAppends(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	a, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	for i := 0; i < 6; i++ {
+		l := a
+		if i%2 == 1 {
+			l = b
+		}
+		if _, err := l.Append(Entry{PushID: fmt.Sprint(i), Verdict: "release"}); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+	if n, err := Verify(path); err != nil || n != 6 {
+		t.Fatalf("Verify = %d, %v; want 6, nil", n, err)
+	}
+}
+
+func TestConcurrentAppendsAcrossLogs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	var logs []*Log
+	for i := 0; i < 2; i++ {
+		l, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		logs = append(logs, l)
+	}
+
+	const workers, each = 8, 25
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			for i := 0; i < each; i++ {
+				if _, err := logs[w%2].Append(Entry{PushID: fmt.Sprintf("%d-%d", w, i), Verdict: "release"}); err != nil {
+					t.Errorf("Append: %v", err)
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+
+	if n, err := Verify(path); err != nil || n != workers*each {
+		t.Fatalf("Verify = %d, %v; want %d, nil", n, err, workers*each)
+	}
+}
+
+// TestHelperAppender is not a test: it is the body of the child processes
+// started by TestConcurrentAppendsAcrossProcesses.
+func TestHelperAppender(t *testing.T) {
+	path := os.Getenv("AUDIT_HELPER_PATH")
+	if path == "" {
+		t.Skip("helper process only")
+	}
+	count, _ := strconv.Atoi(os.Getenv("AUDIT_HELPER_COUNT"))
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for i := 0; i < count; i++ {
+		if _, err := l.Append(Entry{PushID: fmt.Sprintf("p%d-%d", os.Getpid(), i), Verdict: "release"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestConcurrentAppendsAcrossProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	const procs, each = 4, 40
+
+	var cmds []*exec.Cmd
+	var outs []*strings.Builder
+	for i := 0; i < procs; i++ {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperAppender$")
+		cmd.Env = append(os.Environ(), "AUDIT_HELPER_PATH="+path, "AUDIT_HELPER_COUNT="+strconv.Itoa(each))
+		out := &strings.Builder{}
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		cmds, outs = append(cmds, cmd), append(outs, out)
+	}
+	for i, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("helper %d: %v\n%s", i, err, outs[i])
+		}
+	}
+
+	if n, err := Verify(path); err != nil || n != procs*each {
+		t.Fatalf("Verify = %d, %v; want %d, nil", n, err, procs*each)
 	}
 }

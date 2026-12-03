@@ -241,6 +241,13 @@ push rejected` whatever the verdict was, and nothing is forwarded or parked
 for review. A push is never released without an audit entry. Restore the
 log's storage and the developer can simply push again.
 
+**Concurrent writers are safe.** `gateway retry` and `gateway review` can run
+while `gateway serve` is running. Each append takes an exclusive advisory lock
+(`flock`) on `audit.jsonl` and chains from the entry actually at the end of the
+file, so entries from different processes never fork the chain. The lock is
+held only for the write and fsync. It is advisory: it protects writers that go
+through the gateway, not an editor or a script touching the file directly.
+
 Run `gateway audit -verify` on a schedule. A chain that breaks between two
 runs tells you something touched the file.
 
