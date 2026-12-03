@@ -132,22 +132,35 @@ func TestRendersForwardPendingGauge(t *testing.T) {
 
 func TestRendersSkippedContent(t *testing.T) {
 	r := New()
-	r.ObserveSkipped("binary")
-	r.ObserveSkipped("binary")
-	r.ObserveSkipped("too-large")
-	r.ObserveSkipped("")
+	r.ObserveSkipped("secrets", "binary")
+	r.ObserveSkipped("secrets", "binary")
+	r.ObserveSkipped("secrets", "too-large")
+	r.ObserveSkipped("iac", "too-large")
+	r.ObserveSkipped("deps", "unparseable")
+	r.ObserveSkipped("secrets", "")
+	r.ObserveSkipped("", "binary")
 
 	out := r.Render()
 	for _, want := range []string{
-		`gateway_scan_skipped_total{reason="binary"} 2`,
-		`gateway_scan_skipped_total{reason="too-large"} 1`,
+		`gateway_scan_skipped_total{scanner="secrets",reason="binary"} 2`,
+		`gateway_scan_skipped_total{scanner="secrets",reason="too-large"} 1`,
+		`gateway_scan_skipped_total{scanner="iac",reason="too-large"} 1`,
+		`gateway_scan_skipped_total{scanner="deps",reason="unparseable"} 1`,
+		`gateway_scan_skipped_total{scanner="secrets",reason="unknown"} 1`,
+		`gateway_scan_skipped_total{scanner="unknown",reason="binary"} 1`,
 		// Present from the start, so an alert on the series never sees it
 		// appear for the first time.
-		`gateway_scan_skipped_total{reason="skipped-extension"} 0`,
-		`gateway_scan_skipped_total{reason="unknown"} 1`,
+		`gateway_scan_skipped_total{scanner="secrets",reason="skipped-extension"} 0`,
+		`gateway_scan_skipped_total{scanner="iac",reason="binary"} 0`,
+		`gateway_scan_skipped_total{scanner="deps",reason="too-large"} 0`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
+	}
+	// The pre-scanner-label form must be gone: a dashboard still keyed on
+	// reason alone would silently sum nothing.
+	if strings.Contains(out, `gateway_scan_skipped_total{reason=`) {
+		t.Errorf("series without a scanner label rendered:\n%s", out)
 	}
 }

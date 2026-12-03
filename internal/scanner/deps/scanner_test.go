@@ -113,8 +113,11 @@ func TestScanTolleratesUnparseableManifest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Scan returned an error for an unparseable manifest: %v", err)
 	}
-	if len(found) != 0 {
-		t.Errorf("got %+v, want nothing", found)
+	// It is no longer dropped without a word, though: a manifest broken on
+	// purpose would hide its dependencies. The notice is the only finding.
+	if len(found) != 1 || found[0].RuleID != finding.RuleDepsSkipped ||
+		found[0].Metadata["reason"] != ReasonUnparseable || found[0].File != "go.mod" {
+		t.Errorf("got %+v, want exactly one deps.skipped (unparseable) for go.mod", found)
 	}
 }
 

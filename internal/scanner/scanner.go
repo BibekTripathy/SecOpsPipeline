@@ -47,6 +47,21 @@ type Target struct {
 	// gateway from the repository's policy. Nil means the scanner's own
 	// defaults.
 	Secrets *SecretsOptions
+
+	// MaxFileBytes holds the per-scanner file size limits resolved from the
+	// repository's policy, keyed by scanner name ("iac", "deps"). A missing
+	// or non-positive entry means the scanner's own default. The secrets
+	// scanner keeps its richer Secrets options.
+	MaxFileBytes map[string]int64
+}
+
+// Limit returns the size limit the policy sets for the named scanner, or
+// def when it sets none.
+func (t *Target) Limit(scannerName string, def int64) int64 {
+	if n := t.MaxFileBytes[scannerName]; n > 0 {
+		return n
+	}
+	return def
 }
 
 // SecretsOptions is the per-repository tuning the secrets scanner accepts.
@@ -100,6 +115,46 @@ func (t *Target) ReadFile(ctx context.Context, f gitutil.ChangedFile, maxBytes i
 		return nil, fmt.Errorf("read %s: %w", f.Path, err)
 	}
 	return content, nil
+}
+
+// ReadFileSized returns a changed file's new content like ReadFile, but
+// always reports the file's true size, so a caller can tell "too large" from
+// "deleted". Content is nil for a deleted file and for one larger than
+// maxBytes; an oversized file is never held in memory. A maxBytes of zero or
+// less reads everything.
+//
+// Scanners that must not parse a truncated file (JSON, YAML, go.mod) use
+// this: they either get the whole file or a size to report.
+func (t *Target) ReadFileSized(ctx context.Context, f gitutil.ChangedFile, maxBytes int64) ([]byte, int64, error) {
+	if f.Blob == "" {
+		return nil, 0, nil
+	}
+
+	if t.Blobs != nil {
+		content, err := t.Blobs.Read(f.Blob, maxBytes)
+		var tooLarge *gitutil.ErrBlobTooLarge
+		if errors.As(err, &tooLarge) {
+			return nil, tooLarge.Size, nil
+		}
+		if err != nil {
+			return nil, 0, fmt.Errorf("read %s: %w", f.Path, err)
+		}
+		return content, int64(len(content)), nil
+	}
+
+	// Hand-built targets: ask for the size before reading the content.
+	size, err := gitutil.BlobSize(ctx, t.Git, f.Blob)
+	if err != nil {
+		return nil, 0, fmt.Errorf("size of %s: %w", f.Path, err)
+	}
+	if maxBytes > 0 && size > maxBytes {
+		return nil, size, nil
+	}
+	content, err := gitutil.ReadBlob(ctx, t.Git, f.Blob)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", f.Path, err)
+	}
+	return content, size, nil
 }
 
 // ReadFilePrefix returns the first maxBytes of a changed file's new content

@@ -29,7 +29,7 @@ type Registry struct {
 	scannerErrors map[string]uint64 // scanner -> count
 	findings      map[string]uint64 // scanner|severity -> count
 	suppressed    uint64
-	skipped       map[string]uint64 // reason -> count
+	skipped       map[string]uint64 // scanner|reason -> count
 	forwards      map[string]uint64 // result -> count
 	heldPending   func() int
 	forwardQueue  func() int
@@ -46,7 +46,7 @@ func New() *Registry {
 		pushesTotal:   map[string]uint64{},
 		scannerErrors: map[string]uint64{},
 		findings:      map[string]uint64{},
-		skipped:       map[string]uint64{"binary": 0, "too-large": 0, "skipped-extension": 0},
+		skipped:       seedSkipped(),
 		forwards:      map[string]uint64{"ok": 0, "failed": 0, "abandoned": 0},
 		scannerTime:   map[string]float64{},
 		scanCounts:    make([]uint64, len(Buckets)+1),
@@ -104,17 +104,40 @@ func (r *Registry) ObserveSuppressed(n int) {
 	r.suppressed += uint64(n)
 }
 
-// ObserveSkipped records one file (or commit message) the secrets scanner
-// did not fully scan, by reason: "binary", "too-large" or
-// "skipped-extension". A skip is the place a secret can hide, so the rate
-// is worth alerting on.
-func (r *Registry) ObserveSkipped(reason string) {
+// skipReasons lists the reasons each scanner reports, so every series
+// exists from the start and an alert on one never sees it appear late. The
+// strings are the scanners' own Reason* constants; metrics does not import
+// scanners.
+var skipReasons = map[string][]string{
+	"secrets": {"binary", "too-large", "skipped-extension"},
+	"iac":     {"binary", "too-large"},
+	"deps":    {"too-large", "unparseable"},
+}
+
+func seedSkipped() map[string]uint64 {
+	m := map[string]uint64{}
+	for scanner, reasons := range skipReasons {
+		for _, reason := range reasons {
+			m[scanner+"|"+reason] = 0
+		}
+	}
+	return m
+}
+
+// ObserveSkipped records one file (or commit message) a scanner did not
+// fully check, by scanner ("secrets", "iac", "deps") and reason (for example
+// "binary", "too-large" or "unparseable"). A skip is the place a problem can
+// hide, so the rate is worth alerting on.
+func (r *Registry) ObserveSkipped(scanner, reason string) {
+	if scanner == "" {
+		scanner = "unknown"
+	}
 	if reason == "" {
 		reason = "unknown"
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.skipped[reason]++
+	r.skipped[scanner+"|"+reason]++
 }
 
 // ObserveForward records the outcome of forwarding one ref upstream:
@@ -170,9 +193,11 @@ func (r *Registry) Render() string {
 	writeHeader(&b, "gateway_findings_suppressed_total", "counter", "Findings waived by the baseline.")
 	fmt.Fprintf(&b, "gateway_findings_suppressed_total %d\n", r.suppressed)
 
-	writeHeader(&b, "gateway_scan_skipped_total", "counter", "Content the secrets scanner did not fully scan, by reason.")
-	for _, reason := range sortedKeys(r.skipped) {
-		fmt.Fprintf(&b, "gateway_scan_skipped_total{reason=%q} %d\n", reason, r.skipped[reason])
+	writeHeader(&b, "gateway_scan_skipped_total", "counter", "Content a scanner did not fully check, by scanner and reason.")
+	for _, key := range sortedKeys(r.skipped) {
+		scanner, reason, _ := strings.Cut(key, "|")
+		fmt.Fprintf(&b, "gateway_scan_skipped_total{scanner=%q,reason=%q} %d\n",
+			scanner, reason, r.skipped[key])
 	}
 
 	writeHeader(&b, "gateway_scanner_errors_total", "counter", "Scanner plugin failures.")

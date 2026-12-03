@@ -59,15 +59,40 @@ type Parser interface {
 	Parse(manifest string, content []byte) ([]Package, error)
 }
 
+// Skip reasons, used as the `reason` metadata of a deps.skipped finding and
+// as the label of gateway_scan_skipped_total.
+const (
+	// ReasonTooLarge: the manifest exceeds the size limit and was not parsed.
+	ReasonTooLarge = "too-large"
+	// ReasonUnparseable: the manifest's parser rejected it.
+	ReasonUnparseable = "unparseable"
+)
+
+// Reasons lists every skip reason this scanner reports.
+var Reasons = []string{ReasonTooLarge, ReasonUnparseable}
+
+// DefaultMaxManifestBytes is the default per-manifest limit. Lockfiles are
+// large (a monorepo's package-lock.json is routinely several MiB) and are
+// parsed rather than pattern-scanned, so the limit is generous: it only has
+// to stop a pathological file from exhausting memory.
+const DefaultMaxManifestBytes = 32 << 20
+
 // Scanner implements scanner.Scanner for dependency vulnerabilities.
+//
+// A manifest it cannot check is reported as a deps.skipped finding rather
+// than ignored, so a lockfile padded past the limit, or broken so it does
+// not parse, cannot hide a vulnerable dependency without trace.
 type Scanner struct {
 	Client  Client
 	Parsers []Parser
 	// Timeout bounds the database query so an unreachable OSV does not hold
 	// a push open until the hook's own timeout.
 	Timeout time.Duration
-	// MaxManifestBytes skips implausibly large manifests. A lockfile can
-	// legitimately be megabytes, so this is generous.
+	// MaxManifestBytes is the largest manifest parsed. A larger one is not
+	// parsed at all, never parsed in part: a truncated lockfile is invalid
+	// JSON, and a truncated go.mod or requirements.txt would parse into a
+	// plausible but wrong dependency list. Overridden per push by the
+	// policy's dependencies.max_file_bytes (Target.MaxFileBytes["deps"]).
 	MaxManifestBytes int64
 }
 
@@ -77,7 +102,7 @@ func New(c Client, parsers ...Parser) *Scanner {
 		Client:           c,
 		Parsers:          parsers,
 		Timeout:          30 * time.Second,
-		MaxManifestBytes: 16 << 20,
+		MaxManifestBytes: DefaultMaxManifestBytes,
 	}
 }
 
@@ -97,12 +122,12 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 		return nil, nil
 	}
 
-	pkgs, err := s.collect(ctx, t)
+	pkgs, skips, err := s.collect(ctx, t)
 	if err != nil {
-		return nil, err
+		return skips, err
 	}
 	if len(pkgs) == 0 {
-		return nil, nil
+		return skips, nil
 	}
 
 	if s.Timeout > 0 {
@@ -113,10 +138,10 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 
 	hits, err := s.Client.Query(ctx, pkgs)
 	if err != nil {
-		return nil, fmt.Errorf("query vulnerability database: %w", err)
+		return skips, fmt.Errorf("query vulnerability database: %w", err)
 	}
 
-	var out []finding.Finding
+	out := skips
 	for pkg, vulns := range hits {
 		for _, v := range vulns {
 			msg := fmt.Sprintf("%s %s is affected by %s", pkg.Name, pkg.Version, v.ID)
@@ -143,14 +168,19 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 	return out, nil
 }
 
-// collect parses the manifests this push touched.
+// collect parses the manifests this push touched, and returns a notice for
+// each one it could not.
 //
 // Only changed manifests are read, so the cost of a scan tracks the size
 // of the change rather than the size of the project: a push that does not
 // touch dependencies costs one map lookup per file and no network call.
-func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, error) {
-	var pkgs []Package
+func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, []finding.Finding, error) {
+	var (
+		pkgs  []Package
+		skips []finding.Finding
+	)
 	seen := map[string]bool{}
+	max := t.Limit("deps", s.MaxManifestBytes)
 
 	for _, f := range t.Files {
 		if f.Blob == "" {
@@ -161,19 +191,28 @@ func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, er
 			continue
 		}
 
-		content, err := t.ReadFile(ctx, f, s.MaxManifestBytes)
+		content, size, err := t.ReadFileSized(ctx, f, max)
 		if err != nil {
-			return nil, err
+			return nil, skips, err
 		}
-		if content == nil {
-			continue // deleted, or implausibly large for a manifest
+		if max > 0 && size > max {
+			skips = append(skips, finding.NewSkip("deps", f.Path, ReasonTooLarge,
+				fmt.Sprintf("%d bytes exceeds the %d byte limit; the manifest was not parsed, so its dependencies were not checked", size, max),
+				size, 0))
+			continue
 		}
 
 		parsed, err := parser.Parse(f.Path, content)
 		if err != nil {
 			// A manifest the push is in the middle of editing may not
 			// parse. That is the developer's problem, not a reason to
-			// fail the whole scan and block on an unrelated rule.
+			// fail the whole scan and block on an unrelated rule -- but
+			// it is reported, because a manifest broken on purpose would
+			// otherwise hide its dependencies.
+			skips = append(skips, finding.NewSkip("deps", f.Path, ReasonUnparseable,
+				// The parser's error is left out: it can quote file content.
+				"the manifest could not be parsed, so its dependencies were not checked",
+				size, 0))
 			continue
 		}
 
@@ -188,7 +227,7 @@ func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, er
 			pkgs = append(pkgs, p)
 		}
 	}
-	return pkgs, nil
+	return pkgs, skips, nil
 }
 
 func (s *Scanner) parserFor(base string) Parser {

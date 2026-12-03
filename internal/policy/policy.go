@@ -60,10 +60,17 @@ type Policy struct {
 	// scan. Omitting it keeps the built-in behaviour.
 	Secrets SecretsPolicy `yaml:"secrets"`
 
+	// IaC and Dependencies tune the size limit and skip handling of the IaC
+	// and dependency scanners, mirroring Secrets. Omitting them keeps the
+	// built-in limits (4 MiB and 32 MiB) and on_skip: report.
+	IaC          ScannerLimits `yaml:"iac"`
+	Dependencies ScannerLimits `yaml:"dependencies"`
+
 	Rules []Rule `yaml:"rules"`
 }
 
-// OnSkip is what a secrets.skipped finding does to the verdict.
+// OnSkip is what a skip notice (secrets.skipped, iac.skipped, deps.skipped)
+// does to the verdict.
 type OnSkip string
 
 const (
@@ -102,13 +109,71 @@ type SecretsPolicy struct {
 // skipRule is the implicit rule behind on_skip, evaluated with the file's
 // own rules so its reason shows up in the verdict explanation.
 func (s SecretsPolicy) skipRule() (Rule, bool) {
-	switch s.OnSkip {
+	return onSkipRule("secrets", finding.RuleSecretsSkipped, s.OnSkip)
+}
+
+// onSkipRule builds the implicit rule for one scanner's on_skip setting. The
+// rule is scoped to that scanner, so each scanner's setting governs only its
+// own notices.
+func onSkipRule(scanner, ruleID string, onSkip OnSkip) (Rule, bool) {
+	switch onSkip {
 	case OnSkipHold:
-		return Rule{Name: "secrets-on-skip", Scanner: "secrets", RuleID: finding.RuleSecretsSkipped, Action: Hold}, true
+		return Rule{Name: scanner + "-on-skip", Scanner: scanner, RuleID: ruleID, Action: Hold}, true
 	case OnSkipBlock:
-		return Rule{Name: "secrets-on-skip", Scanner: "secrets", RuleID: finding.RuleSecretsSkipped, Action: Block}, true
+		return Rule{Name: scanner + "-on-skip", Scanner: scanner, RuleID: ruleID, Action: Block}, true
 	}
 	return Rule{}, false
+}
+
+// maxScannerFileBytesLimit caps iac.max_file_bytes and
+// dependencies.max_file_bytes. Dependency manifests are parsed whole, so the
+// scanner holds a file in memory (several times over while parsing); the cap
+// keeps one push from exhausting the gateway while still allowing the
+// largest real lockfiles.
+const maxScannerFileBytesLimit = 256 << 20
+
+// ScannerLimits is the `iac:` and `dependencies:` section of the policy
+// file. Zero values mean the scanner's default (iac.DefaultMaxFileBytes,
+// deps.DefaultMaxManifestBytes).
+type ScannerLimits struct {
+	// MaxFileBytes is the largest file the scanner will check. What happens
+	// to a larger one depends on its format (see docs/scanners.md): a
+	// structured manifest is not parsed at all, a line-based file has its
+	// first MaxFileBytes checked. Either way a skip notice is reported.
+	MaxFileBytes int64 `yaml:"max_file_bytes"`
+	// OnSkip is report (default), hold or block.
+	OnSkip OnSkip `yaml:"on_skip"`
+}
+
+func (l *ScannerLimits) validate(section string) error {
+	if l.OnSkip == "" {
+		l.OnSkip = OnSkipReport
+	}
+	switch l.OnSkip {
+	case OnSkipReport, OnSkipHold, OnSkipBlock:
+	default:
+		return fmt.Errorf("%s.on_skip: unknown value %q (want report, hold or block)", section, l.OnSkip)
+	}
+	if l.MaxFileBytes < 0 || l.MaxFileBytes > maxScannerFileBytesLimit {
+		return fmt.Errorf("%s.max_file_bytes: %d is outside 0..%d (0 means the default)",
+			section, l.MaxFileBytes, maxScannerFileBytesLimit)
+	}
+	return nil
+}
+
+// implicitRules returns the rules behind the on_skip settings.
+func (p *Policy) implicitRules() []Rule {
+	var out []Rule
+	if r, ok := p.Secrets.skipRule(); ok {
+		out = append(out, r)
+	}
+	if r, ok := onSkipRule("iac", finding.RuleIaCSkipped, p.IaC.OnSkip); ok {
+		out = append(out, r)
+	}
+	if r, ok := onSkipRule("deps", finding.RuleDepsSkipped, p.Dependencies.OnSkip); ok {
+		out = append(out, r)
+	}
+	return out
 }
 
 func (s *SecretsPolicy) validate() error {
@@ -215,6 +280,12 @@ func (p *Policy) Validate() error {
 	if err := p.Secrets.validate(); err != nil {
 		return err
 	}
+	if err := p.IaC.validate("iac"); err != nil {
+		return err
+	}
+	if err := p.Dependencies.validate("dependencies"); err != nil {
+		return err
+	}
 	if len(p.Rules) == 0 {
 		return fmt.Errorf("policy has no rules")
 	}
@@ -252,8 +323,8 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 	}
 
 	rules := p.Rules
-	if r, ok := p.Secrets.skipRule(); ok {
-		rules = append(append([]Rule(nil), rules...), r)
+	if implicit := p.implicitRules(); len(implicit) > 0 {
+		rules = append(append([]Rule(nil), rules...), implicit...)
 	}
 
 	counted := map[string]int{}
@@ -280,11 +351,13 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 }
 
 func (r Rule) matches(f finding.Finding) bool {
-	// A skipped-content notice is not a credential. A broad rule such as
-	// "any finding from the secrets scanner -> block" must keep meaning
-	// "a secret was found", so only a rule that names secrets.skipped (or
-	// the on_skip setting) acts on one.
-	if f.RuleID == finding.RuleSecretsSkipped && (r.RuleID == "" || r.RuleID == "*") {
+	// A skipped-content notice is not a finding about the content. A broad
+	// rule such as "any finding from the secrets scanner -> block" must keep
+	// meaning "a secret was found", and "any iac finding" "a misconfiguration
+	// was found", so only a rule that names the notice (secrets.skipped,
+	// iac.skipped, deps.skipped, or a glob such as *.skipped) or the
+	// scanner's on_skip setting acts on one.
+	if _, skip := finding.SkipScanner(f.RuleID); skip && (r.RuleID == "" || r.RuleID == "*") {
 		return false
 	}
 	if r.Scanner != "" && r.Scanner != "*" && r.Scanner != f.Scanner {

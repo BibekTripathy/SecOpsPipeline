@@ -49,6 +49,10 @@ type harness struct {
 
 	db     *store.DB
 	userID string
+
+	// extra are scanners registered besides the secrets and signature ones
+	// every harness runs.
+	extra []scanner.Scanner
 }
 
 func newHarness(t *testing.T, pol *policy.Policy) *harness {
@@ -64,6 +68,12 @@ func newHarnessWithPolicies(t *testing.T, policies *policy.Set) *harness {
 // newHarnessCfg is newHarnessWithPolicies with a hook to adjust the config
 // before the gateway starts.
 func newHarnessCfg(t *testing.T, policies *policy.Set, mutate func(*config.Config)) *harness {
+	return newHarnessScanners(t, policies, mutate)
+}
+
+// newHarnessScanners is newHarnessCfg with extra scanners (IaC, dependencies)
+// registered alongside the defaults.
+func newHarnessScanners(t *testing.T, policies *policy.Set, mutate func(*config.Config), extra ...scanner.Scanner) *harness {
 	t.Helper()
 	requireGit(t)
 
@@ -73,6 +83,7 @@ func newHarnessCfg(t *testing.T, policies *policy.Set, mutate func(*config.Confi
 		dir:      dir,
 		upstream: filepath.Join(dir, "upstream.git"),
 		work:     filepath.Join(dir, "work"),
+		extra:    extra,
 	}
 
 	// The "real remote" the gateway forwards to.
@@ -140,10 +151,15 @@ func (h *harness) start(policies *policy.Set) {
 	}
 	t.Cleanup(func() { auditLog.Close() })
 
+	scanners := scanner.NewRegistry(secrets.New(nil), signature.New(false))
+	for _, s := range h.extra {
+		scanners.Register(s)
+	}
+
 	g := gateway.New(&gateway.Gateway{
 		Config:     h.cfg,
 		Policies:   policies,
-		Scanners:   scanner.NewRegistry(secrets.New(nil), signature.New(false)),
+		Scanners:   scanners,
 		Quarantine: qm,
 		Pusher:     &upstream.Pusher{},
 		Audit:      auditLog,

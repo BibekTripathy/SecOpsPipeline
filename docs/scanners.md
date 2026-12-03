@@ -102,7 +102,9 @@ escapes.
 
 A scanner that quietly skips things gives an attacker somewhere to hide: name
 a text file `x.png`, put a NUL byte first, or pad it past a size limit. So
-nothing is skipped without a finding.
+nothing is skipped without a finding. The [IaC](#size-limit-and-skip-notices-1)
+and [dependency](#size-limit-and-skip-notices) scanners follow the same rule
+with `iac.skipped` and `deps.skipped`; this section covers the secrets scanner.
 
 | Content | What happens | `secrets.skipped` reason |
 |---|---|---|
@@ -117,7 +119,7 @@ scanned; **it never exempts text**. The default list is `*.min.js`, `*.lock`,
 
 Each skip is a `secrets.skipped` finding at `low` severity carrying the path
 and `reason` and `size` metadata, and increments
-`gateway_scan_skipped_total{reason="…"}`. By default it changes nothing about
+`gateway_scan_skipped_total{scanner="secrets",reason="…"}`. By default it changes nothing about
 the verdict, so a push that merely contains an image still releases. Set
 [`secrets.on_skip`](policy.md#secrets-settings) to `hold` or `block` to make a
 skip decide the push.
@@ -204,9 +206,38 @@ fall back to `medium`.
 - **Only pinned versions.** `flask>=2.0` names no single version, so there is
   nothing definite to ask a database about; reporting the lower bound would
   flag a version that may not be installed.
-- **A manifest that fails to parse is skipped, not an error.** A developer
-  mid-edit must not trip `fail_closed` on an unrelated rule.
+- **A manifest that fails to parse is reported, not an error.** A developer
+  mid-edit must not trip `fail_closed` on an unrelated rule, so it is a
+  `deps.skipped` notice (`unparseable`) rather than a scanner failure.
 - **Local `replace` targets are dropped** — no database can look up `../lib`.
+- **Only the manifests in the table are read.** Other lockfiles (`yarn.lock`,
+  `go.sum`, `Cargo.lock`, …) are not dependency inputs yet; that is a
+  coverage gap, not a skip, and produces no notice.
+
+### Size limit and skip notices
+
+A lockfile can legitimately be many megabytes, and a manifest is **parsed**,
+not pattern-scanned, so the limit is generous: `dependencies.max_file_bytes`,
+default **32 MiB**, at most 256 MiB.
+
+**A manifest over the limit is not parsed at all — never parsed in part.** A
+cut `package-lock.json` is invalid JSON, and a cut `go.mod` or
+`requirements.txt` parses into a plausible but wrong dependency list, which
+would be worse than none. Instead the file yields a `deps.skipped` finding
+(`low`, with `reason`, `size` and `scanned: 0` metadata) and the database is
+not asked about it:
+
+| Manifest | `deps.skipped` reason |
+|---|---|
+| larger than `max_file_bytes` | `too-large` |
+| rejected by its parser (including an over-long `requirements.txt` line) | `unparseable` |
+
+Each notice counts toward `gateway_scan_skipped_total{scanner="deps",reason="…"}`
+and, by default, changes nothing about the verdict. Set
+[`dependencies.on_skip`](policy.md#iac-and-dependencies-settings) to `hold` or
+`block` to make it decide the push. The parser's own error text is left out of
+the notice, because it can quote file content. Notices are still reported when
+the vulnerability database is unreachable.
 
 ---
 
@@ -240,6 +271,40 @@ Two consequences worth knowing:
   `${{ github.event... }}` interpolation under `env:` is the *recommended
   fix*, so a rule that could not tell them apart would punish correct code.
   Block membership is tracked by indentation.
+
+### Size limit and skip notices
+
+`iac.max_file_bytes` (default **4 MiB**, at most 256 MiB) is the largest file
+checked in full. Nothing is dropped silently: a file the scanner cannot fully
+check yields an `iac.skipped` finding (`low`, with `reason`, `size` and
+`scanned` metadata) and counts toward
+`gateway_scan_skipped_total{scanner="iac",reason="…"}`.
+
+| File | What happens | `iac.skipped` reason |
+|---|---|---|
+| larger than the limit, any kind but `.tf.json` | the **first** `max_file_bytes` are checked, **cut back to the last complete line**; the rest is not | `too-large` |
+| larger than the limit, `.tf.json` | **not checked at all** | `too-large` |
+| NUL byte in the first 8000 bytes (a UTF-16 file, say) | not checked: the rules are text patterns and would match nothing | `binary` |
+
+The choice between "check the prefix" and "check nothing" follows from what
+the rules are. Every IaC rule, for Dockerfiles, workflows, Terraform and
+Kubernetes alike, is a pattern over a **single line**, and the one piece of
+cross-line state (a workflow's `run:` block) is tracked by indentation going
+forward. A prefix is therefore checked soundly: the lines in it mean what
+they would in the whole file, and the notice says the rest was not looked at.
+The cut is made at a line boundary because a half line can match what the
+whole would not (`FROM node` out of `FROM node:18` reads as an untagged
+image). A `.tf.json` file is JSON, whose structure is not line-shaped, so a
+cut one is not read. Raise `iac.max_file_bytes` if you generate large
+manifests and want them checked; only the first `max_file_bytes` of a file is
+ever held in memory.
+
+By default a notice changes nothing about the verdict. Set
+[`iac.on_skip`](policy.md#iac-and-dependencies-settings) to `hold` or `block`
+to make it decide the push.
+
+Lines are read without a length limit. An earlier version stopped at the
+first line over 1 MiB and ignored everything after it, silently.
 
 ### Dogfooding
 
@@ -282,8 +347,14 @@ type Scanner interface {
 `Target` carries the repo, the ref, `old..new`, the new commits, the changed
 files, and a shared batched blob reader. Use `t.ReadFile` (or
 `t.ReadFilePrefix`, which returns the first N bytes plus the true size instead
-of discarding an oversized file) rather than reaching for git directly, so your plugin shares the one `git cat-file --batch` process
+of discarding an oversized file, or `t.ReadFileSized`, which returns the whole
+file or just its size) rather than reaching for git directly, so your plugin shares the one `git cat-file --batch` process
 the gateway opened for the push.
+
+Never drop content without saying so: emit a `<scanner>.skipped` finding
+(`finding.NewSkip`). Policy then treats it like the built-in ones: broad rules
+ignore it, `on_skip` can act on it, and `gateway_scan_skipped_total` counts it.
+Per-repository size limits arrive in `t.Limit("<scanner>", default)`.
 
 Register it in `cmd/gateway/serve.go`. The pool stamps the scanner name
 centrally, so a plugin cannot mislabel itself to dodge a policy rule.

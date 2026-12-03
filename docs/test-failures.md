@@ -144,3 +144,32 @@
   (it lists `pending` rows) then ignored. Real callers always set `pending`.
 - Fix: the fixture sets `State: store.ForwardPending`. No production code or
   assertion changed.
+
+## TestObserveSkippedCountsOnlySkipFindingsByReason (internal/gateway/skipped_test.go), after adding the scanner label
+
+- Error: `missing "gateway_scan_skipped_total{reason=\"binary\"} 2"`.
+- Suspected cause: the test is out of date, not the code. The skip metric
+  gained a `scanner` label (secrets / iac / deps) so skips from each scanner
+  are distinguishable, which changes every series name.
+- Fix: the test was changed, stated explicitly: expectations use the new
+  `{scanner=...,reason=...}` series, and iac and deps cases were added. No
+  case was removed.
+
+## TestRendersSkippedContent (internal/metrics/metrics_test.go), after adding the scanner label
+
+- Error: compile failure, `ObserveSkipped` now takes `(scanner, reason)`.
+- Suspected cause: the same intended API change as above.
+- Fix: the call was updated, iac and deps coverage added, plus an assertion
+  that no series without a scanner label is rendered. Stricter than before.
+
+## TestScanTolleratesUnparseableManifest (internal/scanner/deps), after making skips visible
+
+- Error: it asserted no findings for an unparseable `go.mod`, but the scanner
+  now reports one.
+- Suspected cause: the test's premise was wrong under the new requirement
+  that every file a scanner drops produces a finding; dropping an unparseable
+  manifest without a word is exactly the silent skip being fixed.
+- Fix: the test was changed, stated explicitly. Its no-error assertion is kept
+  (a mid-edit manifest must still not trip `fail_closed`), and it now requires
+  exactly one `deps.skipped` finding with reason `unparseable` for `go.mod`.
+  Not weakened: it asserts more than before.

@@ -61,7 +61,7 @@ func runScan(args []string) error {
 		}
 	}
 
-	findings, scanned, err := scanPaths(paths, pol.Secrets)
+	findings, scanned, err := scanPaths(paths, pol.Secrets, pol.IaC)
 	if err != nil {
 		return err
 	}
@@ -107,7 +107,7 @@ func runScan(args []string) error {
 
 // scanPaths walks the given paths and runs the filesystem-capable
 // scanners over each file.
-func scanPaths(paths []string, sp policy.SecretsPolicy) ([]finding.Finding, int, error) {
+func scanPaths(paths []string, sp policy.SecretsPolicy, ip policy.ScannerLimits) ([]finding.Finding, int, error) {
 	secretsScanner := secrets.New(nil)
 	// The same knobs the gateway reads from the repository's policy.
 	if sp.MaxFileBytes > 0 {
@@ -117,6 +117,9 @@ func scanPaths(paths []string, sp policy.SecretsPolicy) ([]finding.Finding, int,
 		secretsScanner.SkipPaths = sp.SkipGlobs
 	}
 	iacScanner := iac.New()
+	if ip.MaxFileBytes > 0 {
+		iacScanner.MaxFileBytes = ip.MaxFileBytes
+	}
 	ctx := context.Background()
 
 	var out []finding.Finding
@@ -147,17 +150,24 @@ func scanPaths(paths []string, sp policy.SecretsPolicy) ([]finding.Finding, int,
 				rel = r
 			}
 
-			// Read no more than the secrets scanner will look at; it
-			// reports the rest as skipped instead of ignoring the file.
-			content, err := readPrefix(path, secretsScanner.MaxFileBytes)
+			// Read no more than the scanners will look at; each reports the
+			// rest as skipped instead of ignoring the file.
+			secretsMax := secretsScanner.MaxFileBytes
+			kind, isIaC := iac.KindOf(rel)
+			readMax := secretsMax
+			if isIaC && iacScanner.MaxFileBytes > readMax {
+				readMax = iacScanner.MaxFileBytes
+			}
+			content, err := readPrefix(path, readMax)
 			if err != nil {
 				return nil
 			}
 			scanned++
 
-			out = append(out, stamp(secretsScanner.ScanFile(ctx, rel, content, info.Size()), "secrets")...)
-			if kind, ok := iac.KindOf(rel); ok && info.Size() <= 1<<20 {
-				out = append(out, stamp(iacScanner.ScanContent(rel, kind, content), "iac")...)
+			out = append(out, stamp(secretsScanner.ScanFile(ctx, rel, content[:min(int64(len(content)), secretsMax)], info.Size()), "secrets")...)
+			if isIaC {
+				iacMax := iacScanner.MaxFileBytes
+				out = append(out, stamp(iacScanner.ScanFile(rel, kind, content[:min(int64(len(content)), iacMax)], info.Size(), iacMax), "iac")...)
 			}
 			return nil
 		})

@@ -1,7 +1,11 @@
 // Package finding defines the single result type every scanner plugin emits.
 package finding
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
 
 // Severity orders findings so policy rules can threshold on them.
 type Severity int
@@ -105,3 +109,43 @@ func Max(fs []Finding) (Severity, bool) {
 // lives here rather than in the secrets package: neither should have to
 // import a scanner to name it.
 const RuleSecretsSkipped = "secrets.skipped"
+
+// RuleIaCSkipped and RuleDepsSkipped are the secrets.skipped equivalents for
+// the IaC and dependency scanners: a file they did not (fully) check.
+const (
+	RuleIaCSkipped  = "iac.skipped"
+	RuleDepsSkipped = "deps.skipped"
+)
+
+// skippedSuffix ends the rule id of every skip notice. The scanner name in
+// front of it is the scanner that skipped the content.
+const skippedSuffix = ".skipped"
+
+// SkipScanner reports whether ruleID is a skip notice ("<scanner>.skipped")
+// and, if so, which scanner emitted it.
+//
+// Policy and metrics both need to treat every scanner's notices alike
+// without listing them, so a new scanner that follows the naming convention
+// gets the same handling for free.
+func SkipScanner(ruleID string) (string, bool) {
+	name, ok := strings.CutSuffix(ruleID, skippedSuffix)
+	return name, ok && name != ""
+}
+
+// NewSkip builds the notice for a file a scanner did not fully check.
+// Severity is low so ordinary skips do not block by default; a policy's
+// on_skip setting escalates them. scanned is how many bytes were checked
+// (0 when the file was not looked at).
+func NewSkip(scanner, file, reason, message string, size, scanned int64) Finding {
+	return Finding{
+		RuleID:   scanner + skippedSuffix,
+		Severity: SeverityLow,
+		Message:  message,
+		File:     file,
+		Metadata: map[string]string{
+			"reason":  reason,
+			"size":    strconv.FormatInt(size, 10),
+			"scanned": strconv.FormatInt(scanned, 10),
+		},
+	}
+}

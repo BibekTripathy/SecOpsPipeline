@@ -19,6 +19,17 @@ secrets:
   # skip_globs: ["*.min.js", "*.lock", "go.sum", "*.pdf", "*.png", "*.jpg"]
   on_skip: report                  # report | hold | block
 
+# The same for infrastructure files and dependency manifests. A file over the
+# limit is reported as iac.skipped / deps.skipped: an IaC file has its first
+# max_file_bytes checked, a manifest is not parsed at all (a cut lockfile
+# would give wrong results). Every field is optional; defaults shown.
+iac:
+  max_file_bytes: 4194304          # 4 MiB, at most 256 MiB
+  on_skip: report                  # report | hold | block
+dependencies:
+  max_file_bytes: 33554432         # 32 MiB, at most 256 MiB
+  on_skip: report                  # report | hold | block
+
 rules:
   - name: any-verified-secret
     scanner: secrets

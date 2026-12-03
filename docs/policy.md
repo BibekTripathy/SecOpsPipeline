@@ -115,11 +115,61 @@ rules:
     action: hold
 ```
 
-**A skip is not a secret, so broad rules do not match it.** A rule that sets
+**A skip is not a finding, so broad rules do not match it.** A rule that sets
 no `rule_id` (or `*`), such as `scanner: secrets` with `action: block`, keeps
 meaning "a credential was found" and ignores `secrets.skipped`. Only a rule
-that names `secrets.skipped` (or `secrets.*`) acts on it. This is what keeps
-the verdict for a clean push that contains an image unchanged.
+that names the notice (`secrets.skipped`, `secrets.*`, or `*.skipped` for every
+scanner's) acts on it. This is what keeps the verdict for a clean push that
+contains an image unchanged. The same holds for `iac.skipped` and
+`deps.skipped`, below.
+
+---
+
+## IaC and dependencies settings
+
+Optional top-level `iac:` and `dependencies:` sections do for the
+[IaC](scanners.md#size-limit-and-skip-notices-1) and
+[dependency](scanners.md#size-limit-and-skip-notices) scanners what `secrets:`
+does for the secrets scanner. Both have the same two fields, and omitting
+either section keeps the defaults.
+
+```yaml
+iac:
+  max_file_bytes: 8388608
+  on_skip: hold
+dependencies:
+  max_file_bytes: 67108864
+  on_skip: block
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `iac.max_file_bytes` | `4194304` (4 MiB) | The largest IaC file checked in full. A larger one has its first `max_file_bytes` checked (cut at a line boundary), except `.tf.json`, which is not checked at all. |
+| `dependencies.max_file_bytes` | `33554432` (32 MiB) | The largest manifest parsed. A larger one is **not parsed** — a truncated lockfile or `go.mod` would give wrong results. |
+| `iac.on_skip`, `dependencies.on_skip` | `report` | What a skip notice does to the verdict: `report` leaves it alone, `hold` parks the push, `block` rejects it. |
+
+`0` means the default and the maximum is 256 MiB, because the scanners hold
+that much of a file in memory (a manifest several times over while parsing).
+An unknown `on_skip`, a negative or oversized `max_file_bytes`, or a misspelt
+field fails at load with an error naming the field (`iac.on_skip`,
+`dependencies.max_file_bytes`, …).
+
+A file the scanner did not fully check is an `iac.skipped` or `deps.skipped`
+finding (`low`, with `reason` metadata: `too-large`, `binary` for IaC,
+`unparseable` for dependencies) and counts toward
+`gateway_scan_skipped_total{scanner="…",reason="…"}`. Each scanner's `on_skip`
+governs only its own notices; `secrets.on_skip` does not affect `iac.skipped`.
+Like `secrets.on_skip`, each is shorthand for a rule on the notice, so this is
+equivalent to `dependencies.on_skip: hold` and can be scoped:
+
+```yaml
+rules:
+  - name: skipped-manifest-in-services
+    scanner: deps
+    rule_id: deps.skipped
+    path_glob: "services/**"
+    action: hold
+```
 
 ---
 

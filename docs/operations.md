@@ -129,7 +129,7 @@ gateway_scanner_errors_total{scanner="…"}
 gateway_scanner_seconds_total{scanner="…"}
 gateway_scan_duration_seconds_bucket{le="…"}
 gateway_held_pushes
-gateway_scan_skipped_total{reason="binary|too-large|skipped-extension"}
+gateway_scan_skipped_total{scanner="secrets|iac|deps",reason="binary|too-large|skipped-extension|unparseable"}
 secops_forward_total{result="ok|failed|abandoned"}
 secops_forward_pending
 gateway_uptime_seconds
@@ -150,7 +150,7 @@ released pushes still waiting in the [outbox](#forward-outbox).
 | `secops_forward_total{result="abandoned"}` rising | Pushes were given up on and need an operator. |
 | `gateway_held_pushes` growing | Nobody is reviewing. Held pushes are blocked pushes until someone acts. |
 | `gateway_findings_suppressed_total` climbing | The baseline is absorbing more each release — the gateway is being worked around. |
-| `gateway_scan_skipped_total` rising | Content (binary, oversized, or skip-listed files) is passing through without being searched for secrets. Check whether the policy's `on_skip` should hold or block. |
+| `gateway_scan_skipped_total` rising | Content is passing through without being fully checked; the `scanner` label says by which scanner. `secrets`: binary, oversized or skip-listed files not searched for secrets. `iac`: oversized or binary infrastructure files. `deps`: a manifest over the limit, or one that does not parse, whose dependencies were not checked. Raise the scanner's `max_file_bytes` if legitimate files are over it, or set its `on_skip` (`secrets:`, `iac:`, `dependencies:` in the policy) to hold or block. |
 | `gateway_scan_duration_seconds` p99 rising | Scan cost is landing in developers' push latency. |
 | `/readyz` failing | The database is unreachable; pushes will fail. |
 

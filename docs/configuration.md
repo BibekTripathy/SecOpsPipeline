@@ -37,7 +37,7 @@ log:
 | `listen` | `127.0.0.1:8080` | The push endpoint. Put TLS in front of it. |
 | `admin_listen` | `127.0.0.1:9090` | Operational endpoints. Empty disables them. |
 | `data_dir` | `./data` | Everything stateful lives here. |
-| `policy_file` | *(built-in default)* | See [policy](policy.md). Its `secrets:` section sets the scan size limit, skip globs and what a skipped file does to the verdict. |
+| `policy_file` | *(built-in default)* | See [policy](policy.md). Its `secrets:` section sets the scan size limit, skip globs and what a skipped file does to the verdict; `iac:` and `dependencies:` set the size limit and skip handling of those scanners. |
 | `baseline_file` | *(none)* | See [baselines](policy.md#baselines). |
 | `hold_expiry` | `168h` | Zero disables automatic expiry. |
 

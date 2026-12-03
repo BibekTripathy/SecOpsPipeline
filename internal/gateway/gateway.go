@@ -282,6 +282,10 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 			MaxFileBytes: pol.Secrets.MaxFileBytes,
 			SkipGlobs:    pol.Secrets.SkipGlobs,
 		}
+		target.MaxFileBytes = map[string]int64{
+			"iac":  pol.IaC.MaxFileBytes,
+			"deps": pol.Dependencies.MaxFileBytes,
+		}
 		results := g.Scanners.Run(ctx, target, g.Config.Scan.Workers)
 		for _, r := range results {
 			g.observeScanner(r)
@@ -646,8 +650,8 @@ func (g *Gateway) observeSkipped(fs []finding.Finding) {
 		return
 	}
 	for _, f := range fs {
-		if f.RuleID == finding.RuleSecretsSkipped {
-			g.Metrics.ObserveSkipped(f.Metadata["reason"])
+		if scanner, ok := finding.SkipScanner(f.RuleID); ok {
+			g.Metrics.ObserveSkipped(scanner, f.Metadata["reason"])
 		}
 	}
 }

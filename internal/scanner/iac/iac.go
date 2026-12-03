@@ -1,9 +1,9 @@
 package iac
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"path"
 	"regexp"
 	"strings"
@@ -12,17 +12,40 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner"
 )
 
+// Skip reasons, used as the `reason` metadata of an iac.skipped finding and
+// as the label of gateway_scan_skipped_total.
+const (
+	// ReasonTooLarge: the file exceeds the size limit. A line-based file has
+	// its first MaxFileBytes checked; a .tf.json file is not checked at all.
+	ReasonTooLarge = "too-large"
+	// ReasonBinary: a NUL byte in the first 8000 bytes, git's own test. The
+	// rules are text patterns, so a UTF-16 file, for one, matches nothing.
+	ReasonBinary = "binary"
+)
+
+// Reasons lists every skip reason this scanner reports.
+var Reasons = []string{ReasonTooLarge, ReasonBinary}
+
+// DefaultMaxFileBytes is the default per-file limit. Infrastructure files are
+// hand-written and small; a multi-megabyte one is generated (a rendered
+// manifest, a state export) and rarely worth reading in full.
+const DefaultMaxFileBytes = 4 << 20
+
 // Scanner implements scanner.Scanner for infrastructure definitions.
+//
+// Like the secrets scanner it never skips a file silently: a file it cannot
+// fully check yields an iac.skipped finding, so padding a manifest past the
+// limit does not hide a misconfiguration.
 type Scanner struct {
 	Rules []Rule
-	// MaxFileBytes skips files larger than this. Generated manifests can
-	// be very large and are rarely hand-reviewed anyway.
+	// MaxFileBytes is the largest file checked in full. Overridden per push
+	// by the policy's iac.max_file_bytes (Target.MaxFileBytes["iac"]).
 	MaxFileBytes int64
 }
 
 // New returns a scanner with the built-in rule set.
 func New() *Scanner {
-	return &Scanner{Rules: DefaultRules, MaxFileBytes: 1 << 20}
+	return &Scanner{Rules: DefaultRules, MaxFileBytes: DefaultMaxFileBytes}
 }
 
 func (s *Scanner) Name() string { return "iac" }
@@ -30,6 +53,7 @@ func (s *Scanner) Name() string { return "iac" }
 // Scan checks each changed file against the rules for its kind.
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
 	var out []finding.Finding
+	max := t.Limit("iac", s.MaxFileBytes)
 
 	for _, f := range t.Files {
 		if f.Blob == "" {
@@ -43,22 +67,79 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 			return out, err
 		}
 
-		content, err := t.ReadFile(ctx, f, s.MaxFileBytes)
+		// Only the first max bytes are ever held in memory.
+		content, size, err := t.ReadFilePrefix(ctx, f, max)
 		if err != nil {
 			return out, err
 		}
-		if content == nil {
-			continue
-		}
-		out = append(out, s.scanContent(f.Path, kind, content)...)
+		out = append(out, s.ScanFile(f.Path, kind, content, size, max)...)
 	}
 	return out, nil
 }
 
 // ScanContent checks one file's contents against the rules for a kind.
-// Exported for tests and for tooling that wants to check a file directly.
+// Exported for tests and for tooling that wants to check a file directly;
+// it applies the rules to exactly the content given, with no limits.
 func (s *Scanner) ScanContent(filePath string, kind Kind, content []byte) []finding.Finding {
 	return s.scanContent(filePath, kind, content)
+}
+
+// ScanFile checks a file of which content is the first len(content) bytes
+// and size the true length, reporting anything it did not check. max is the
+// limit that cut it, for the message.
+//
+// Every IaC rule is a single-line pattern, so a prefix is checked soundly:
+// the lines in it mean the same whether or not the file goes on. The
+// prefix is cut back to its last complete line, because a half line can
+// match what the whole line would not (`FROM node` out of `FROM node:18`).
+// A .tf.json file is the exception. It is JSON, whose structure is not
+// line-shaped, so a cut one is not read at all.
+func (s *Scanner) ScanFile(filePath string, kind Kind, content []byte, size, max int64) []finding.Finding {
+	if hasNUL(content) {
+		return []finding.Finding{finding.NewSkip("iac", filePath, ReasonBinary,
+			"binary content (NUL byte in the first 8000 bytes) was not checked for misconfiguration", size, 0)}
+	}
+	if size <= int64(len(content)) {
+		return s.scanContent(filePath, kind, content)
+	}
+
+	if strings.HasSuffix(strings.ToLower(filePath), ".json") {
+		return []finding.Finding{finding.NewSkip("iac", filePath, ReasonTooLarge,
+			fmt.Sprintf("%d bytes exceeds the %d byte limit; a JSON file is not checked in part", size, max), size, 0)}
+	}
+	if i := bytes.LastIndexByte(content, '\n'); i >= 0 {
+		content = content[:i+1]
+	} else {
+		content = nil
+	}
+	out := []finding.Finding{finding.NewSkip("iac", filePath, ReasonTooLarge,
+		fmt.Sprintf("%d bytes exceeds the %d byte limit; only the first %d bytes were checked", size, max, len(content)),
+		size, int64(len(content)))}
+	return append(out, s.scanContent(filePath, kind, content)...)
+}
+
+// hasNUL is git's own binary test: a NUL byte in the first 8000 bytes.
+func hasNUL(b []byte) bool {
+	if len(b) > 8000 {
+		b = b[:8000]
+	}
+	return bytes.IndexByte(b, 0) >= 0
+}
+
+// forEachLine calls fn with each line of content, without its line ending.
+//
+// It replaces bufio.Scanner, which stops silently at a line longer than its
+// buffer: a single long line would have hidden every line after it.
+func forEachLine(content []byte, fn func(lineNo int, line string)) {
+	for lineNo := 1; len(content) > 0; lineNo++ {
+		var line []byte
+		if i := bytes.IndexByte(content, '\n'); i >= 0 {
+			line, content = content[:i], content[i+1:]
+		} else {
+			line, content = content, nil
+		}
+		fn(lineNo, string(bytes.TrimSuffix(line, []byte("\r"))))
+	}
 }
 
 func (s *Scanner) scanContent(filePath string, kind Kind, content []byte) []finding.Finding {
@@ -70,17 +151,12 @@ func (s *Scanner) scanContent(filePath string, kind Kind, content []byte) []find
 		inRun = runBlockLines(content)
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(content))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-
-	for lineNo := 1; sc.Scan(); lineNo++ {
-		line := sc.Text()
-
+	forEachLine(content, func(lineNo int, line string) {
 		// A commented-out directive is not active configuration. This is
 		// the opposite of the secrets scanner, where a commented
 		// credential is still committed and still leaked.
 		if isComment(line, kind) {
-			continue
+			return
 		}
 
 		for _, rule := range s.Rules {
@@ -109,7 +185,7 @@ func (s *Scanner) scanContent(filePath string, kind Kind, content []byte) []find
 				},
 			})
 		}
-	}
+	})
 	return out
 }
 
@@ -171,34 +247,30 @@ func KindOf(filePath string) (Kind, bool) {
 func runBlockLines(content []byte) map[int]bool {
 	lines := map[int]bool{}
 
-	sc := bufio.NewScanner(bytes.NewReader(content))
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
-
 	runIndent := -1
-	for lineNo := 1; sc.Scan(); lineNo++ {
-		line := sc.Text()
+	forEachLine(content, func(lineNo int, line string) {
 		trimmed := strings.TrimSpace(line)
 		indent := len(line) - len(strings.TrimLeft(line, " \t"))
 
 		if m := runKeyRe.FindStringSubmatch(line); m != nil {
 			runIndent = indent
 			lines[lineNo] = true // an inline `run: cmd` counts
-			continue
+			return
 		}
 
 		if runIndent < 0 {
-			continue
+			return
 		}
 		if trimmed == "" {
 			lines[lineNo] = true // blank lines inside a block script
-			continue
+			return
 		}
 		if indent > runIndent {
 			lines[lineNo] = true
-			continue
+			return
 		}
 		runIndent = -1
-	}
+	})
 	return lines
 }
 
