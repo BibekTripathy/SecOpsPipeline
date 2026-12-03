@@ -350,6 +350,34 @@ mechanism and carrying their justification — nothing is silently dropped.
 
 ---
 
+## Startup sweep
+
+A crash mid-push leaves its `quarantine/pushes/<id>.git` directory behind.
+On every `gateway serve` start, before the listener and the outbox retrier
+come up, the gateway removes directories nothing refers to any more. It
+**keeps** a directory if:
+
+- a held push that is `pending` or `approved` records it (an approval that
+  failed to forward leaves the repo as the only copy of the objects), or
+- any `pending_forwards` row records it, `pending` **or** `dead` (dead rows
+  wait for `gateway retry`, which needs the objects), or
+- anything inside it was modified in the last 10 minutes, in case
+  `gateway review` or `gateway retry` is using it right now.
+
+Only `<16 hex chars>.git` directories directly under `pushes/` are
+candidates. Other names, files and symlinks are left alone and never
+followed, and `mirrors/` is not touched. References are matched on the push
+id in the recorded path, so a moved `data_dir` or a differently spelled path
+cannot cause a deletion.
+
+If the database cannot be read, the sweep is skipped (a warning is logged)
+and startup continues: leaving disk used is better than deleting a held or
+undelivered push. The log shows each removal and one summary line
+(`removed`, `kept_referenced`, `skipped_recent`, `ignored`). A directory
+skipped as recent is collected on the next start.
+
+---
+
 ## Backups
 
 Back up `data_dir`. In order of how much it hurts to lose:

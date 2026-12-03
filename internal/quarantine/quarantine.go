@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -208,8 +209,15 @@ func (m *Manager) lockFor(repo string) *sync.Mutex {
 	return l
 }
 
+// idBytes is the entropy of a push id; its hex form is twice as long.
+const idBytes = 8
+
+// pushDirRe matches the directory names Begin creates: newID's lowercase hex
+// plus ".git". Sweep only ever touches names matching it.
+var pushDirRe = regexp.MustCompile(`^([0-9a-f]{` + fmt.Sprint(2*idBytes) + `})\.git$`)
+
 func newID() (string, error) {
-	b := make([]byte, 8)
+	b := make([]byte, idBytes)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate push id: %w", err)
 	}

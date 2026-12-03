@@ -130,3 +130,17 @@
   not at fault.
 - Fix: the test writes `0s`, and the docs say to write `0s` to disable
   anchoring. Decoding was not changed and no assertion was weakened.
+
+## TestSweepKeepsEverythingReferencedAndRemovesOrphans (cmd/gateway/sweep_test.go), first and second run
+- Error (first): `record held push ...: FOREIGN KEY constraint failed`.
+- Suspected cause: a bug in the test fixture. `held_pushes.actor_user_id`
+  references `users`, and the test inserted a held push for a user that did
+  not exist.
+- Fix: the test creates the user first. No production code or assertion changed.
+- Error (second): `retry outcomes = [one forwarded], want the failed and the
+  dead push`.
+- Suspected cause: also the fixture. The row handed to `Outbox.Attempt` had an
+  empty `State`, so the failed attempt saved `state = ''`, which `Retry`
+  (it lists `pending` rows) then ignored. Real callers always set `pending`.
+- Fix: the fixture sets `State: store.ForwardPending`. No production code or
+  assertion changed.

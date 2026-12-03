@@ -128,3 +128,53 @@ func TestUpdateRequeueAndDeleteForward(t *testing.T) {
 		t.Errorf("after delete error = %v, want ErrNotFound", err)
 	}
 }
+
+func TestQuarantineRefsListsOnlyWhatStillNeedsTheRepo(t *testing.T) {
+	db, ctx := testDB(t)
+	now := time.Now()
+
+	heldPending := heldFixture(t, db, ctx, "h-pending")
+	heldApproved := heldFixture(t, db, ctx, "h-approved")
+	heldFixture(t, db, ctx, "h-rejected")
+	heldFixture(t, db, ctx, "h-expired")
+	for id, st := range map[string]HeldState{"h-approved": HeldApproved, "h-rejected": HeldRejected, "h-expired": HeldExpired} {
+		if err := db.ResolveHeldPush(ctx, id, st, "", "n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	forwardFixture(t, db, ctx, "f-pending", now)
+	forwardFixture(t, db, ctx, "f-dead", now)
+	forwardFixture(t, db, ctx, "f-delivered", now)
+	dead, _ := db.ForwardByID(ctx, "f-dead")
+	dead.State = ForwardDead
+	if err := db.UpdateForward(ctx, dead); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.DeleteForward(ctx, "f-delivered"); err != nil {
+		t.Fatal(err)
+	}
+
+	refs, err := db.QuarantineRefs(ctx)
+	if err != nil {
+		t.Fatalf("QuarantineRefs: %v", err)
+	}
+	got := map[string]string{}
+	for _, r := range refs {
+		got[r.Source+":"+r.ID] = r.Path
+	}
+	want := map[string]string{
+		"held:h-pending":    heldPending.QuarantinePath,
+		"held:h-approved":   heldApproved.QuarantinePath,
+		"forward:f-pending": "/tmp/q/f-pending",
+		"forward:f-dead":    "/tmp/q/f-dead",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("refs = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("refs[%s] = %q, want %q", k, got[k], v)
+		}
+	}
+}

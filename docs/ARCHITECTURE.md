@@ -96,6 +96,11 @@ push goes through an outbox (`pending_forwards` in `gateway.db`):
    moved on from is a human decision.
 5. If the row cannot be written the push is still attempted once, and a
    failure then keeps the quarantine repo instead of deleting the only copy.
+6. A crash can also strand a quarantine repo that no row refers to. At startup
+   `gateway serve` sweeps those (`quarantine.Manager.Sweep`), keeping every
+   directory referenced by a pending or approved hold or by any outbox row,
+   pending or dead (see `store.QuarantineRefs`). See "Startup sweep" in
+   operations.md.
 
 Order is preserved per `(repo, ref)`: a newer push to a ref waits while an
 older pending push to the same ref exists, so a ref never moves backwards.

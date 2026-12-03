@@ -109,6 +109,11 @@ func runServe(args []string) error {
 		return err
 	}
 
+	// Reclaim directories orphaned by a crash. Failure never blocks startup.
+	if err := sweepQuarantine(ctx, db, qm, sweepGrace, log); err != nil {
+		log.Warn("quarantine sweep", "error", err)
+	}
+
 	auditLog, err := audit.Open(cfg.AuditLogPath(), audit.WithLogger(log))
 	if err != nil {
 		return err
