@@ -52,3 +52,37 @@
   then wrote an empty state, which no query matches as pending.
 - Fix: `release` sets `State: store.ForwardPending` when it creates the row.
   The tests were not changed.
+
+## TestOversizedPushGets413 (test/e2e/push_test.go), first run
+
+- Error: `push output does not mention 413`; git reported `remote: fatal:
+  early EOF` / `! [remote rejected] main -> main (unpacker error)` under
+  HTTP 200.
+- Suspected cause: a bug in the new code, which only fake-backed unit tests
+  had exercised. When the size limiter cut the body off, the real `git
+  receive-pack` saw a truncated pack and wrote an unpack-error report; that
+  write went through `lazyWriter`, which sent the 200 headers, so the handler
+  could no longer answer 413. The push was still rejected and nothing was
+  forwarded. The trip flag was also a plain bool shared between exec's stdin
+  and stdout goroutines (a data race).
+- Fix: the trip flag is an `atomic.Bool`, and `lazyWriter` discards output
+  while the limit has tripped and headers are unsent, so the handler answers
+  413. The test was not changed.
+
+## TestConcurrentPushCap (internal/transport/githttp/server_test.go), first run
+
+- Error: the test hung.
+- Suspected cause: a bug in the test, not the code. The fake push handler
+  signalled on an unbuffered `entered` channel for every push, so the third
+  push blocked forever after the test had stopped reading it.
+- Fix: the test stops signalling after the first push. No assertion changed.
+
+## TestGzipBombRejected (internal/transport/githttp/server_test.go), first run
+
+- Error: the request was rejected by the raw-stream limit rather than the
+  decompressed one.
+- Suspected cause: a bug in the test. Its 1 KiB limit was smaller than the
+  2064-byte compressed body, so it never reached the decompression path it
+  is meant to test.
+- Fix: the limit is 4096 bytes, above the compressed size and far below the
+  decompressed size. No assertion changed.

@@ -58,6 +58,12 @@ func newHarness(t *testing.T, pol *policy.Policy) *harness {
 // newHarnessWithPolicies builds a gateway with per-repo policy overrides
 // already loaded.
 func newHarnessWithPolicies(t *testing.T, policies *policy.Set) *harness {
+	return newHarnessCfg(t, policies, nil)
+}
+
+// newHarnessCfg is newHarnessWithPolicies with a hook to adjust the config
+// before the gateway starts.
+func newHarnessCfg(t *testing.T, policies *policy.Set, mutate func(*config.Config)) *harness {
 	t.Helper()
 	requireGit(t)
 
@@ -79,6 +85,9 @@ func newHarnessWithPolicies(t *testing.T, policies *policy.Set) *harness {
 	h.cfg.Scan.Timeout = time.Minute
 	h.cfg.Repos = map[string]config.Repo{repoName: {URL: h.upstream}}
 	h.addr = h.cfg.Listen
+	if mutate != nil {
+		mutate(h.cfg)
+	}
 
 	if err := os.MkdirAll(h.cfg.DataDir, 0o700); err != nil {
 		t.Fatalf("create data dir: %v", err)
@@ -116,7 +125,12 @@ func (h *harness) start(policies *policy.Set) {
 	h.db = db
 	h.userID = u.ID
 
-	qm, err := quarantine.New(h.cfg.QuarantineDir())
+	qm, err := quarantine.New(h.cfg.QuarantineDir(), quarantine.Options{
+		FetchTimeout: h.cfg.Upstream.FetchTimeout,
+		// Refresh on every push: tests change upstream between pushes
+		// and expect the next push to see it.
+		FetchMinInterval: 0,
+	})
 	if err != nil {
 		t.Fatalf("quarantine: %v", err)
 	}
@@ -152,7 +166,8 @@ func (h *harness) start(policies *policy.Set) {
 	}
 	srv := &http.Server{Handler: &githttp.Server{
 		Auth: db, Pushes: g, Log: testLogger(t),
-		Repos: func(name string) bool { _, ok := h.cfg.Repos[name]; return ok },
+		MaxBodyBytes: h.cfg.Scan.MaxPushBytes,
+		Repos:        func(name string) bool { _, ok := h.cfg.Repos[name]; return ok },
 	}}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })

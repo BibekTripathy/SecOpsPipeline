@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
@@ -388,5 +390,35 @@ func TestPushToUnconfiguredRepoIsRejected(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(filepath.Join(h.cfg.QuarantineDir(), "mirrors")); len(entries) != 0 {
 		t.Errorf("mirror dirs were created for an unconfigured repo: %v", entries)
+	}
+}
+
+// TestOversizedPushGets413 pushes past the body cap through the real gateway
+// and real git. receive-pack reports the truncated pack after the limiter
+// cuts it off; the client must still see the 413, and nothing may be left
+// behind.
+func TestOversizedPushGets413(t *testing.T) {
+	h := newHarnessCfg(t, policy.NewSet(blockSecretsPolicy()), func(c *config.Config) {
+		c.Scan.MaxPushBytes = 64 << 10
+	})
+	blob := make([]byte, 1<<20)
+	if _, err := rand.Read(blob); err != nil {
+		t.Fatalf("random: %v", err)
+	}
+	h.commit("big.bin", string(blob), "add big blob")
+
+	out, err := h.push("main")
+	if err == nil {
+		t.Fatalf("oversized push succeeded; it must be rejected\n%s", out)
+	}
+	if !strings.Contains(out, "413") {
+		t.Errorf("push output does not mention 413:\n%s", out)
+	}
+	if got := h.upstreamRev("refs/heads/main"); got != "" {
+		t.Errorf("oversized push reached upstream: %s", got)
+	}
+	entries, _ := os.ReadDir(filepath.Join(h.cfg.QuarantineDir(), "pushes"))
+	if len(entries) != 0 {
+		t.Errorf("quarantine push dirs left behind: %v", entries)
 	}
 }

@@ -121,6 +121,10 @@ func (g *Gateway) Advertise(ctx context.Context, repo string, w io.Writer) error
 	if err != nil {
 		return err
 	}
+	// Stale is acceptable: it only widens the range that gets scanned.
+	if err := g.Quarantine.Refresh(ctx, repo); err != nil {
+		g.Log.Warn("upstream refresh failed; advertising stale mirror", "repo", repo, "error", err)
+	}
 	cmd := exec.CommandContext(ctx, "git", "receive-pack", "--stateless-rpc", "--advertise-refs", mirror)
 	cmd.Stdout = w
 	cmd.Stderr = os.Stderr
@@ -137,6 +141,11 @@ func (g *Gateway) Receive(ctx context.Context, id auth.Identity, repo string, bo
 	if g.upstreamURL(repo) == "" {
 		return fmt.Errorf("repo %q has no upstream configured", repo)
 	}
+	// No refresh here, on purpose. git push always calls info/refs (Advertise,
+	// which refreshes) immediately before receive-pack. Fetching again now
+	// could move the mirror between the advertisement and the push, so the
+	// client's old-oids would no longer match the quarantine and receive-pack
+	// would reject the push. A stale mirror only widens the scanned range.
 	mirror, err := g.Quarantine.EnsureMirror(ctx, repo, g.upstreamURL(repo))
 	if err != nil {
 		return err

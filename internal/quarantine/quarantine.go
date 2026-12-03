@@ -20,28 +20,56 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
 )
 
+// defaultFetchTimeout bounds one upstream refresh when Options leaves it unset.
+const defaultFetchTimeout = 30 * time.Second
+
+// Options tunes how the mirror is refreshed from upstream.
+type Options struct {
+	// FetchTimeout bounds one refresh. Zero means 30s.
+	FetchTimeout time.Duration
+	// FetchMinInterval is the minimum time between two refresh attempts for
+	// one repo. Zero refreshes every time.
+	FetchMinInterval time.Duration
+}
+
 // Manager creates and reaps quarantine repositories.
 type Manager struct {
 	root string
+	opts Options
+	now  func() time.Time // injectable for tests
 
 	// mu serializes mirror creation per repo so two concurrent first pushes
 	// to the same repo do not race to initialize the same mirror.
 	mu      sync.Mutex
 	mirrors map[string]*sync.Mutex
+	// lastFetch is when each repo's last refresh attempt started, guarded by
+	// that repo's lock. Failed attempts count, so a dead upstream costs one
+	// timeout per interval rather than one per push.
+	lastFetch map[string]time.Time
 }
 
 // New prepares the quarantine root on disk.
-func New(root string) (*Manager, error) {
+func New(root string, opts Options) (*Manager, error) {
+	if opts.FetchTimeout <= 0 {
+		opts.FetchTimeout = defaultFetchTimeout
+	}
 	for _, dir := range []string{"mirrors", "pushes"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o700); err != nil {
 			return nil, fmt.Errorf("prepare quarantine root: %w", err)
 		}
 	}
-	return &Manager{root: root, mirrors: map[string]*sync.Mutex{}}, nil
+	return &Manager{
+		root:      root,
+		opts:      opts,
+		now:       time.Now,
+		mirrors:   map[string]*sync.Mutex{},
+		lastFetch: map[string]time.Time{},
+	}, nil
 }
 
 // Push is one quarantined push. Call Close when the verdict is recorded.
@@ -59,9 +87,10 @@ func (m *Manager) MirrorPath(repo string) string {
 	return filepath.Join(m.root, "mirrors", safeName(repo)+".git")
 }
 
-// EnsureMirror creates the upstream mirror for repo if it does not exist yet,
-// and fetches it up to date. upstreamURL may be empty for a repo that has no
-// upstream yet, in which case an empty bare repo is created.
+// EnsureMirror creates the upstream mirror for repo if it does not exist yet.
+// It never contacts upstream; call Refresh for that. upstreamURL may be empty
+// for a repo that has no upstream yet, in which case an empty bare repo is
+// created.
 func (m *Manager) EnsureMirror(ctx context.Context, repo, upstreamURL string) (string, error) {
 	path := m.MirrorPath(repo)
 	lock := m.lockFor(repo)
@@ -83,14 +112,40 @@ func (m *Manager) EnsureMirror(ctx context.Context, repo, upstreamURL string) (s
 	} else if err != nil {
 		return "", fmt.Errorf("stat mirror: %w", err)
 	}
-
-	if upstreamURL != "" {
-		// A fetch failure is not fatal: an unreachable upstream must not stop
-		// us from quarantining and scanning the push. It only means the
-		// old..new range may be wider than strictly necessary.
-		_, _ = gitutil.Run(ctx, gitutil.At(path), "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*")
-	}
 	return path, nil
+}
+
+// Refresh fetches upstream into repo's mirror. It is skipped when the last
+// attempt was less than FetchMinInterval ago, and bounded by FetchTimeout, so
+// a slow or dead upstream cannot stall pushes for long.
+//
+// A failure is not fatal for the push: the mirror just stays stale, which only
+// widens the old..new range that gets scanned. The error is returned so the
+// caller can log it.
+func (m *Manager) Refresh(ctx context.Context, repo string) error {
+	path := m.MirrorPath(repo)
+	lock := m.lockFor(repo)
+	lock.Lock()
+	defer lock.Unlock()
+
+	// A mirror without an origin remote (repo has no upstream) has nothing
+	// to fetch.
+	if out, err := gitutil.Run(ctx, gitutil.At(path), "remote"); err != nil || strings.TrimSpace(string(out)) == "" {
+		return nil
+	}
+
+	now := m.now()
+	if last, ok := m.lastFetch[repo]; ok && now.Sub(last) < m.opts.FetchMinInterval {
+		return nil
+	}
+	m.lastFetch[repo] = now
+
+	fctx, cancel := context.WithTimeout(ctx, m.opts.FetchTimeout)
+	defer cancel()
+	if _, err := gitutil.Run(fctx, gitutil.At(path), "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"); err != nil {
+		return fmt.Errorf("refresh mirror %s: %w", repo, err)
+	}
+	return nil
 }
 
 // Begin creates a quarantine repo for one push, seeded from the repo mirror so

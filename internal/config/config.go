@@ -33,7 +33,21 @@ type Config struct {
 	Scan     ScanConfig      `yaml:"scan"`
 	Upstream UpstreamConfig  `yaml:"upstream"`
 	Repos    map[string]Repo `yaml:"repos"`
+	Limits   LimitsConfig    `yaml:"limits"`
 	Log      LogConfig       `yaml:"log"`
+}
+
+// LimitsConfig protects the gateway from being overwhelmed by pushes.
+type LimitsConfig struct {
+	// MaxConcurrentPushes caps receive-packs running at once across all
+	// repositories. Extra pushes get 503 with Retry-After. Zero is unlimited.
+	MaxConcurrentPushes int `yaml:"max_concurrent_pushes"`
+	// PushesPerMinute is a per-user rate limit on receive-packs. Extra
+	// pushes get 429 with Retry-After. Zero is unlimited.
+	PushesPerMinute int `yaml:"pushes_per_minute"`
+	// PushBurst is how many pushes a user may make back to back before the
+	// rate limit applies. Zero means the same as PushesPerMinute.
+	PushBurst int `yaml:"push_burst"`
 }
 
 // ScanConfig tunes the scanning stage.
@@ -88,6 +102,13 @@ type UpstreamConfig struct {
 	// ForwardRetryInterval is how often the background retrier looks for
 	// pushes whose next attempt is due.
 	ForwardRetryInterval time.Duration `yaml:"forward_retry_interval"`
+	// FetchTimeout bounds one refresh of a repo's upstream mirror. The
+	// refresh holds that repo's mirror lock, so a hung upstream would
+	// otherwise stall every push to the repo.
+	FetchTimeout time.Duration `yaml:"fetch_timeout"`
+	// FetchMinInterval is the minimum time between two refreshes of one
+	// mirror. Zero refreshes on every push.
+	FetchMinInterval time.Duration `yaml:"fetch_min_interval"`
 }
 
 // Repo maps a gateway repository name to its real remote.
@@ -124,6 +145,8 @@ func Default() *Config {
 			ForwardTimeout:       2 * time.Minute,
 			ForwardMaxAttempts:   20,
 			ForwardRetryInterval: 30 * time.Second,
+			FetchTimeout:         30 * time.Second,
+			FetchMinInterval:     10 * time.Second,
 		},
 		Repos: map[string]Repo{},
 		Log:   LogConfig{Level: "info", Format: "text"},
@@ -175,6 +198,18 @@ func (c *Config) Validate() error {
 	}
 	if c.Upstream.ForwardRetryInterval <= 0 {
 		return fmt.Errorf("upstream.forward_retry_interval must be positive")
+	}
+	if c.Upstream.FetchTimeout <= 0 {
+		return fmt.Errorf("upstream.fetch_timeout must be positive")
+	}
+	if c.Upstream.FetchMinInterval < 0 {
+		return fmt.Errorf("upstream.fetch_min_interval must not be negative")
+	}
+	if c.Limits.MaxConcurrentPushes < 0 {
+		return fmt.Errorf("limits.max_concurrent_pushes must not be negative")
+	}
+	if c.Limits.PushesPerMinute < 0 || c.Limits.PushBurst < 0 {
+		return fmt.Errorf("limits.pushes_per_minute and limits.push_burst must not be negative")
 	}
 	if c.HoldExpiry < 0 {
 		return fmt.Errorf("hold_expiry must not be negative")

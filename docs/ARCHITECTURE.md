@@ -20,8 +20,11 @@ Everything below exists to preserve that property.
       authenticate the PAT, check the push scope, validate the repo name,
       then reject any repo not listed under `repos:` (404) before disk work
 
-2.  ensure the upstream mirror is current      internal/quarantine
-      a persistent bare mirror of the real remote
+2.  ensure the upstream mirror exists          internal/quarantine
+      a persistent bare mirror of the real remote; it is refreshed on the
+      preceding info/refs (bounded by upstream.fetch_timeout, at most once
+      per upstream.fetch_min_interval), not here, so the refs the client
+      was shown are the refs it pushes against
 
 3.  begin a quarantine repo                    internal/quarantine
       a fresh bare repo borrowing the mirror's objects via alternates,

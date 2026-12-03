@@ -98,7 +98,10 @@ func runServe(args []string) error {
 	}
 	defer db.Close()
 
-	qm, err := quarantine.New(cfg.QuarantineDir())
+	qm, err := quarantine.New(cfg.QuarantineDir(), quarantine.Options{
+		FetchTimeout:     cfg.Upstream.FetchTimeout,
+		FetchMinInterval: cfg.Upstream.FetchMinInterval,
+	})
 	if err != nil {
 		return err
 	}
@@ -228,6 +231,10 @@ func runServe(args []string) error {
 			Log:          log,
 			Repos:        func(name string) bool { _, ok := cfg.Repos[name]; return ok },
 			MaxBodyBytes: cfg.Scan.MaxPushBytes,
+
+			MaxConcurrentPushes: cfg.Limits.MaxConcurrentPushes,
+			PushesPerMinute:     cfg.Limits.PushesPerMinute,
+			PushBurst:           cfg.Limits.PushBurst,
 		},
 		// No write timeout: a large push legitimately takes a long time, and
 		// the scan timeout already bounds the part we control.

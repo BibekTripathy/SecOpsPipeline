@@ -78,7 +78,7 @@ awaiting review — losing it means those pushes can never be approved.
 scan:
   workers: 4                  # concurrent scanner plugins per push
   timeout: 5m                 # bounds the whole scan for one push
-  max_push_bytes: 536870912   # 512 MiB; reject larger pushes before scanning
+  max_push_bytes: 536870912   # 512 MiB uncompressed; larger pushes get 413
   iac: true
   require_signed_commits: false
   verify_secrets: false
@@ -99,6 +99,11 @@ a policy can block a working key while merely holding a rotated one. It is
 it on deliberately. (Currently an interface with no provider implementations,
 so it does nothing yet — see [gaps](ROADMAP.md#honest-gaps).)
 
+**`max_push_bytes`** is measured on the request body *after* gzip is
+undone, so a small compressed body that inflates past the limit is rejected
+too. A push over the limit gets `413 Request Entity Too Large` and nothing is
+quarantined or forwarded. Zero is unlimited.
+
 **`dependencies.enabled`** is off by default because it makes a network call
 on any push that changes a manifest. With it on, only *changed* manifests are
 parsed, so a push that does not touch dependencies costs nothing.
@@ -118,6 +123,8 @@ upstream:
   forward_timeout: 2m         # bounds one attempt to push upstream
   forward_max_attempts: 20    # then the push is marked dead
   forward_retry_interval: 30s # how often due retries are looked for
+  fetch_timeout: 30s          # bounds one refresh of a repo's mirror
+  fetch_min_interval: 10s     # at most one refresh per repo per interval
 ```
 
 This is the key the gateway forwards released pushes with, and it is the
@@ -147,6 +154,43 @@ does not use the budget: the gateway never force-pushes.
 `forward_retry_interval` (default `30s`, must be positive) is how often the
 background retrier wakes to look for pushes whose next attempt is due. It
 bounds how late a retry can be, not how often one happens.
+
+`fetch_timeout` (default `30s`, must be positive) bounds one refresh of a
+repo's upstream mirror. The refresh holds that repo's mirror lock, so without
+it one hung upstream would stall every push to the repo.
+
+`fetch_min_interval` (default `10s`, zero refreshes every time) is the least
+time between two refreshes of one mirror, counted from the last *attempt*, so
+an unreachable upstream costs at most one `fetch_timeout` per interval. The
+mirror is refreshed only when a client asks for the ref advertisement
+(`info/refs`), never while receiving the push itself: `git push` always
+advertises first, and refreshing again in between could move the mirror's
+refs under the client and make receive-pack reject the push. A stale mirror
+only makes the scanned range wider, never narrower. A failed refresh is
+logged and the push continues against the mirror as it was.
+
+---
+
+## Limits
+
+```yaml
+limits:
+  max_concurrent_pushes: 0    # receive-packs at once, gateway-wide; 0 = unlimited
+  pushes_per_minute: 0        # per user; 0 = unlimited
+  push_burst: 0               # back-to-back pushes allowed; 0 = pushes_per_minute
+```
+
+These apply to `git-receive-pack` (the push itself), not to `info/refs`.
+They are checked after authentication and the repository check.
+
+`max_concurrent_pushes` bounds how many pushes are quarantined, scanned and
+held in memory at once. A push over the cap is refused immediately with
+`503 Service Unavailable` and `Retry-After: 5`; it is not queued.
+
+`pushes_per_minute` is a per-user token bucket holding `push_burst` tokens
+(or `pushes_per_minute` when `push_burst` is zero). A push without a token
+gets `429 Too Many Requests` with `Retry-After` set to when the next token
+is due. The key is the token's user, so one user's many tokens share a bucket.
 
 ---
 
@@ -187,6 +231,8 @@ pushes:
 - every baseline parses, and no entry matches everything
 - the deploy key exists and is not group-readable
 - `admin_listen` differs from `listen`
+- `upstream.fetch_timeout` is positive and the `limits` values are not
+  negative
 - unknown YAML keys are an error, so a typo is caught rather than ignored
 
 A typo in one team's policy file **stops the gateway coming up**, where an

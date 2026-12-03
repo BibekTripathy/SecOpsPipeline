@@ -2,13 +2,16 @@ package githttp
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
@@ -30,6 +33,11 @@ type fakePushes struct {
 	advertised string
 	received   string
 	calls      int
+	bytesRead  int64
+
+	// entered and release, when set, let a test hold Receive open.
+	entered chan struct{}
+	release chan struct{}
 }
 
 func (f *fakePushes) Advertise(_ context.Context, repo string, w io.Writer) error {
@@ -42,8 +50,17 @@ func (f *fakePushes) Advertise(_ context.Context, repo string, w io.Writer) erro
 func (f *fakePushes) Receive(_ context.Context, _ auth.Identity, repo string, body io.Reader, w io.Writer) error {
 	f.calls++
 	f.received = repo
-	io.Copy(io.Discard, body)
-	_, err := io.WriteString(w, "result")
+	if f.entered != nil {
+		f.entered <- struct{}{}
+		<-f.release
+	}
+	// Like git, write nothing until the whole body has been consumed.
+	n, err := io.Copy(io.Discard, body)
+	f.bytesRead = n
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(w, "result")
 	return err
 }
 
@@ -221,4 +238,165 @@ func TestUnconfiguredRepoWithoutAuthIs401(t *testing.T) {
 	if pushes.calls != 0 {
 		t.Errorf("Pushes was called %d times", pushes.calls)
 	}
+}
+
+func push(s *Server, user string, body io.Reader) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/acme/api.git/git-receive-pack", body)
+	req.SetBasicAuth("token", user)
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+	return rr
+}
+
+func TestGzipBombRejected(t *testing.T) {
+	s, pushes := testServer(t)
+	s.MaxBodyBytes = 4096
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	gz.Write(make([]byte, 1<<20)) // 1 MiB of zeros compresses to ~2 KiB
+	gz.Close()
+	if int64(buf.Len()) > s.MaxBodyBytes {
+		t.Fatalf("test setup: compressed body %d bytes should fit under the limit", buf.Len())
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/acme/api.git/git-receive-pack", &buf)
+	req.Header.Set("Content-Encoding", "gzip")
+	req.SetBasicAuth("token", "sqg_good")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("code = %d, want 413", rr.Code)
+	}
+	if pushes.bytesRead > s.MaxBodyBytes {
+		t.Errorf("receiver saw %d bytes, more than the %d limit", pushes.bytesRead, s.MaxBodyBytes)
+	}
+}
+
+func TestOversizeContentLengthRejectedUpFront(t *testing.T) {
+	s, pushes := testServer(t)
+	s.MaxBodyBytes = 10
+	rr := push(s, "sqg_good", strings.NewReader(strings.Repeat("x", 11)))
+
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("code = %d, want 413", rr.Code)
+	}
+	if pushes.calls != 0 {
+		t.Error("Receive was called for a body declared too large")
+	}
+}
+
+func TestOversizeChunkedBodyRejected(t *testing.T) {
+	s, pushes := testServer(t)
+	s.MaxBodyBytes = 10
+	req := httptest.NewRequest(http.MethodPost, "/acme/api.git/git-receive-pack", strings.NewReader(strings.Repeat("x", 11)))
+	req.ContentLength = -1
+	req.SetBasicAuth("token", "sqg_good")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("code = %d, want 413", rr.Code)
+	}
+	if pushes.bytesRead > s.MaxBodyBytes {
+		t.Errorf("receiver saw %d bytes, more than the limit", pushes.bytesRead)
+	}
+}
+
+func TestBodyExactlyAtLimitAccepted(t *testing.T) {
+	s, pushes := testServer(t)
+	s.MaxBodyBytes = 10
+	req := httptest.NewRequest(http.MethodPost, "/acme/api.git/git-receive-pack", strings.NewReader(strings.Repeat("x", 10)))
+	req.ContentLength = -1
+	req.SetBasicAuth("token", "sqg_good")
+	rr := httptest.NewRecorder()
+	s.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK || rr.Body.String() != "result" {
+		t.Errorf("code = %d body = %q, want 200 result", rr.Code, rr.Body.String())
+	}
+	if pushes.bytesRead != 10 {
+		t.Errorf("bytesRead = %d, want 10", pushes.bytesRead)
+	}
+}
+
+func TestConcurrentPushCap(t *testing.T) {
+	s, pushes := testServer(t)
+	s.MaxConcurrentPushes = 1
+	pushes.entered = make(chan struct{})
+	pushes.release = make(chan struct{})
+
+	var wg sync.WaitGroup
+	var first *httptest.ResponseRecorder
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first = push(s, "sqg_good", strings.NewReader("a"))
+	}()
+	<-pushes.entered // the first push now holds the only slot
+
+	second := push(s, "sqg_good", strings.NewReader("b"))
+	if second.Code != http.StatusServiceUnavailable {
+		t.Errorf("second code = %d, want 503", second.Code)
+	}
+	if second.Header().Get("Retry-After") == "" {
+		t.Error("503 is missing Retry-After")
+	}
+
+	close(pushes.release)
+	wg.Wait()
+	pushes.entered = nil // later pushes must not block
+	if first.Code != http.StatusOK {
+		t.Errorf("first code = %d, want 200", first.Code)
+	}
+	if third := push(s, "sqg_good", strings.NewReader("c")); third.Code != http.StatusOK {
+		t.Errorf("third code = %d, want 200 after the slot was released", third.Code)
+	}
+}
+
+func TestPushRateLimit(t *testing.T) {
+	s, _ := testServer(t)
+	s.PushesPerMinute = 2
+	s.PushBurst = 2
+	clock := time.Unix(1_000_000, 0)
+	s.now = func() time.Time { return clock }
+	// A second user, to show buckets are per user.
+	s.Auth = multiAuth{
+		"sqg_good":  auth.Identity{User: auth.User{Username: "dev"}, Scopes: []auth.Scope{auth.ScopePush}},
+		"sqg_other": auth.Identity{User: auth.User{Username: "other"}, Scopes: []auth.Scope{auth.ScopePush}},
+	}
+
+	for i := 0; i < 2; i++ {
+		if rr := push(s, "sqg_good", strings.NewReader("x")); rr.Code != http.StatusOK {
+			t.Fatalf("push %d code = %d, want 200", i+1, rr.Code)
+		}
+	}
+	rr := push(s, "sqg_good", strings.NewReader("x"))
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("third push code = %d, want 429", rr.Code)
+	}
+	if got := rr.Header().Get("Retry-After"); got != "30" {
+		t.Errorf("Retry-After = %q, want 30", got)
+	}
+	if rr := push(s, "sqg_other", strings.NewReader("x")); rr.Code != http.StatusOK {
+		t.Errorf("other user code = %d, want 200", rr.Code)
+	}
+
+	clock = clock.Add(30 * time.Second)
+	if rr := push(s, "sqg_good", strings.NewReader("x")); rr.Code != http.StatusOK {
+		t.Errorf("push after 30s code = %d, want 200", rr.Code)
+	}
+	if rr := push(s, "sqg_good", strings.NewReader("x")); rr.Code != http.StatusTooManyRequests {
+		t.Errorf("immediate follow-up code = %d, want 429", rr.Code)
+	}
+}
+
+type multiAuth map[string]auth.Identity
+
+func (m multiAuth) Authenticate(_ context.Context, secret string) (auth.Identity, error) {
+	if id, ok := m[secret]; ok {
+		return id, nil
+	}
+	return auth.Identity{}, store.ErrNotFound
 }

@@ -18,7 +18,11 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 )
@@ -83,8 +87,38 @@ type Server struct {
 	// no .git suffix) is configured on this gateway. It is required: a nil
 	// Repos rejects every repository rather than accepting any name.
 	Repos func(name string) bool
-	// MaxBodyBytes caps a single push. Zero means unlimited.
+	// MaxBodyBytes caps a single push, measured after decompression. Zero
+	// means unlimited.
 	MaxBodyBytes int64
+	// MaxConcurrentPushes caps receive-pack requests in flight; excess
+	// requests get 503. Zero means unlimited.
+	MaxConcurrentPushes int
+	// PushesPerMinute is each user's sustained push rate and PushBurst the
+	// most they may push at once (zero means PushesPerMinute). Excess pushes
+	// get 429. A zero PushesPerMinute means unlimited.
+	PushesPerMinute int
+	PushBurst       int
+
+	now      func() time.Time // test hook; defaults to time.Now
+	initOnce sync.Once
+	slots    chan struct{}
+	limiter  *rateLimiter
+}
+
+// init builds the limiter state on first use so a Server literal needs no
+// constructor.
+func (s *Server) init() {
+	s.initOnce.Do(func() {
+		if s.now == nil {
+			s.now = time.Now
+		}
+		if s.MaxConcurrentPushes > 0 {
+			s.slots = make(chan struct{}, s.MaxConcurrentPushes)
+		}
+		if s.PushesPerMinute > 0 {
+			s.limiter = newRateLimiter(s.PushesPerMinute, s.PushBurst)
+		}
+	})
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -182,38 +216,90 @@ func (s *Server) handleAdvertise(w http.ResponseWriter, r *http.Request, repo st
 }
 
 func (s *Server) handleReceive(w http.ResponseWriter, r *http.Request, id auth.Identity, repo string) {
-	body, err := requestBody(r, s.MaxBodyBytes)
+	s.init()
+
+	if s.limiter != nil {
+		if ok, wait := s.limiter.allow(id.User.Username, s.now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)))
+			httpError(w, http.StatusTooManyRequests, "push rate limit exceeded")
+			return
+		}
+	}
+	if s.slots != nil {
+		select {
+		case s.slots <- struct{}{}:
+			defer func() { <-s.slots }()
+		default:
+			w.Header().Set("Retry-After", "5")
+			httpError(w, http.StatusServiceUnavailable, "too many pushes in progress; try again shortly")
+			return
+		}
+	}
+
+	gzipped := strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
+	if s.MaxBodyBytes > 0 && !gzipped && r.ContentLength > s.MaxBodyBytes {
+		s.tooLarge(w)
+		return
+	}
+
+	var tripped atomic.Bool
+	body, err := requestBody(r, s.MaxBodyBytes, &tripped)
 	if err != nil {
+		if tripped.Load() {
+			s.tooLarge(w)
+			return
+		}
 		httpError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	defer body.Close()
 
-	setGitHeaders(w, "application/x-git-receive-pack-result")
-
-	if err := s.Pushes.Receive(r.Context(), id, repo, body, w); err != nil {
+	// Headers are deferred until git produces output, which it only does
+	// after reading the whole body; that keeps a 413 possible.
+	lw := &lazyWriter{ResponseWriter: w, contentType: "application/x-git-receive-pack-result", tripped: &tripped}
+	err = s.Pushes.Receive(r.Context(), id, repo, body, lw)
+	switch {
+	case tripped.Load() && !lw.sent:
+		s.tooLarge(w)
+		return
+	case tripped.Load():
+		s.Log.Error("push exceeded size limit after the response began", "repo", repo, "actor", id.User.Username)
+	}
+	// An empty result is still a valid 200.
+	lw.start()
+	if err != nil {
 		s.Log.Error("receive push", "repo", repo, "actor", id.User.Username, "error", err)
 	}
 }
 
+func (s *Server) tooLarge(w http.ResponseWriter) {
+	httpError(w, http.StatusRequestEntityTooLarge,
+		fmt.Sprintf("push exceeds the %d-byte limit", s.MaxBodyBytes))
+}
+
 // requestBody unwraps gzip, which git uses when the client sets
-// Content-Encoding, and applies the body size cap.
-func requestBody(r *http.Request, max int64) (io.ReadCloser, error) {
-	var body io.ReadCloser = r.Body
+// Content-Encoding, and enforces the size cap on the decompressed stream so a
+// small gzip bomb cannot expand past it. The raw stream is capped too, as a
+// cheap second line. Either layer tripping sets tripped.
+func requestBody(r *http.Request, max int64, tripped *atomic.Bool) (io.ReadCloser, error) {
+	var body io.Reader = r.Body
 	if max > 0 {
-		body = struct {
-			io.Reader
-			io.Closer
-		}{io.LimitReader(r.Body, max), r.Body}
+		body = &limitedReader{r: body, max: max, tripped: tripped}
 	}
 	if strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
 		gz, err := gzip.NewReader(body)
 		if err != nil {
 			return nil, fmt.Errorf("decompress request body: %w", err)
 		}
-		return gz, nil
+		body = gz
+		if max > 0 {
+			body = &limitedReader{r: gz, max: max, tripped: tripped}
+		}
 	}
-	return body, nil
+	return struct {
+		io.Reader
+		io.Closer
+	}{body, r.Body}, nil
 }
 
 // setGitHeaders sends the no-cache headers git's smart HTTP protocol

@@ -322,6 +322,21 @@ Repo names are limited to at most two identifier-like segments and must be
 listed in `repos:`; the gateway answers 404 for any other name (after
 authenticating the token). Check the path in your remote URL matches the key.
 
+**git push fails with HTTP 413**
+The push is larger than `scan.max_push_bytes`, measured after gzip. Split the
+push, or raise the limit if the size is legitimate.
+
+**git push fails with HTTP 503 or 429**
+503 means `limits.max_concurrent_pushes` pushes were already running; 429
+means the user exceeded `limits.pushes_per_minute`. Both carry `Retry-After`,
+so retrying shortly succeeds. Raise the limits if this is ordinary load.
+
+**Pushes are slow to start and the log shows mirror refresh warnings**
+The upstream is slow or unreachable. Each refresh is bounded by
+`upstream.fetch_timeout` and attempted at most once per
+`upstream.fetch_min_interval` per repo; the push continues against the
+existing mirror.
+
 **A held push cannot be approved: `quarantine is gone`**
 It expired (`hold_expiry`) and its objects were reclaimed, or the data
 directory was restored from a backup that predates the push. The developer
