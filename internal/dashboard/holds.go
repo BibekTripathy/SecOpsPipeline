@@ -26,6 +26,20 @@ type holdSummary struct {
 	ExpiresAt     *string `json:"expires_at"`
 }
 
+// withheldHold replaces a holdSummary whose text matched a credential rule
+// (see guard.rulesInValue). It keeps only fields the server generates and no
+// pushed or typed text can reach: id is the push id (random hex, with a "-N"
+// suffix for later refs of one push) and created_at is the server clock.
+// Repo, ref and pusher come from the push and are dropped, and so are age,
+// severity, counts and expiry: they are derived but add nothing a reviewer can
+// act on, since the row offers no decision.
+type withheldHold struct {
+	ID            string   `json:"id"`
+	CreatedAt     string   `json:"created_at"`
+	Withheld      bool     `json:"withheld"`
+	WithheldRules []string `json:"withheld_rules"`
+}
+
 // findingView is a finding as the dashboard shows it. It is built only from
 // gateway.FindingSummary and gateway.FindingLocation, the text the terminal
 // prints, and carries no Metadata, raw content or unredacted excerpt.
@@ -100,7 +114,7 @@ func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not list holds")
 		return
 	}
-	rows := make([]holdSummary, 0, len(held))
+	rows := make([]any, 0, len(held))
 	for _, h := range held {
 		if !p.CanAccess(h.Repo) {
 			continue
@@ -113,6 +127,15 @@ func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
 		if sev, ok := finding.Max(h.Findings); ok {
 			v := sev.String()
 			row.WorstSeverity = &v
+		}
+		if ids := s.itemGuard().rulesInValue(row); len(ids) > 0 {
+			// One bad row must not hide the rest of the list. The whole-response
+			// guard stays as the backstop for anything this check misses.
+			s.logWithheld(r, "id", h.ID, ids)
+			rows = append(rows, withheldHold{
+				ID: h.ID, CreatedAt: rfc3339(h.CreatedAt), Withheld: true, WithheldRules: ids,
+			})
+			continue
 		}
 		rows = append(rows, row)
 	}

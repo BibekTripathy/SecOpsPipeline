@@ -941,11 +941,26 @@ func TestGuardCoversStoredNotes(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/api/holds/p1", "/api/audit"} {
-		rr := rita.get(p)
-		if rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), fakeAWSKey) {
-			t.Errorf("GET %s = %d %s; want it withheld", p, rr.Code, rr.Body)
-		}
+	if rr := rita.get("/api/holds/p1"); rr.Code != http.StatusInternalServerError || strings.Contains(rr.Body.String(), fakeAWSKey) {
+		t.Errorf("GET /api/holds/p1 = %d %s; want it withheld", rr.Code, rr.Body)
+	}
+	// User decision (per-item withholding): an audit page holding such an
+	// entry is no longer a whole-response 500. It is 200 with only that entry
+	// replaced by a marker naming the rule; the hold detail above stays 500.
+	rr := rita.get("/api/audit")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/audit = %d %s; want 200 with a marker", rr.Code, rr.Body)
+	}
+	var page struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	decode(t, rr, &page)
+	if len(page.Entries) != 1 || page.Entries[0]["withheld"] != true ||
+		len(page.Entries[0]["withheld_rules"].([]any)) != 1 || page.Entries[0]["withheld_rules"].([]any)[0] != "aws-access-key-id" {
+		t.Errorf("audit entries = %v; want one marker naming aws-access-key-id", page.Entries)
+	}
+	if strings.Contains(rr.Body.String(), fakeAWSKey) {
+		t.Error("the credential is in the audit response")
 	}
 	if strings.Contains(d.logs.String(), fakeAWSKey) {
 		t.Error("the credential was logged")

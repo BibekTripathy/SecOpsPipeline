@@ -72,6 +72,25 @@ type auditEntryView struct {
 	Hash         string   `json:"hash"`
 }
 
+// auditEntryWithheld replaces an auditEntryView whose text matched a credential
+// rule (see guard.rulesInValue). It keeps only fields no pushed or typed text
+// can reach: time (server clock), push_id (random hex minted by the quarantine),
+// verdict (a fixed set written by the gateway: release, block, hold,
+// approved, rejected, forwarded, forward_failed, forward_abandoned),
+// finding_count and attempt (integers) and hash (hex digest). Repo, ref, actor
+// and reasons (which can hold a reviewer's note or an upstream error) are
+// dropped. The entry still counts toward the total and the chain check.
+type auditEntryWithheld struct {
+	Time          string   `json:"time"`
+	PushID        string   `json:"push_id"`
+	Verdict       string   `json:"verdict"`
+	FindingCount  int      `json:"finding_count"`
+	Attempt       int      `json:"attempt"`
+	Hash          string   `json:"hash"`
+	Withheld      bool     `json:"withheld"`
+	WithheldRules []string `json:"withheld_rules"`
+}
+
 // pageParam parses ?name=. Absent gives def; anything but a positive integer
 // is an error. ok is false once a 400 has been written.
 func pageParam(w http.ResponseWriter, r *http.Request, name string, def int) (int, bool) {
@@ -131,7 +150,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	rows := []auditEntryView{}
+	rows := []any{}
 	start := (page - 1) * perPage
 	for i := start; i < start+perPage && i < len(visible); i++ {
 		e := visible[len(visible)-1-i] // newest first
@@ -139,11 +158,23 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 		if reasons == nil {
 			reasons = []string{}
 		}
-		rows = append(rows, auditEntryView{
+		row := auditEntryView{
 			Time: rfc3339(e.Time), PushID: e.PushID, Repo: e.Repo, Ref: gateway.DisplayRef(e.Ref),
 			Actor: e.Actor, Verdict: e.Verdict, FindingCount: e.FindingCount,
 			Reasons: reasons, Attempt: e.Attempt, Hash: e.Hash,
-		})
+		}
+		if ids := s.itemGuard().rulesInValue(row); len(ids) > 0 {
+			// An entry written before refs were masked can never be rewritten
+			// (the log is hash-chained), so show a marker for it and the rest
+			// of the page as usual. The whole-response guard remains the backstop.
+			s.logWithheld(r, "push_id", e.PushID, ids, "hash", e.Hash)
+			rows = append(rows, auditEntryWithheld{
+				Time: row.Time, PushID: e.PushID, Verdict: e.Verdict, FindingCount: e.FindingCount,
+				Attempt: e.Attempt, Hash: e.Hash, Withheld: true, WithheldRules: ids,
+			})
+			continue
+		}
+		rows = append(rows, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"verification": ver, "total": len(visible),

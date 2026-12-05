@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
@@ -64,6 +65,21 @@ func (g *guard) rulesIn(body []byte) []string {
 	}
 	sort.Strings(ids)
 	return ids
+}
+
+// rulesInValue answers the same question as rulesIn for one Go value, such as a
+// single list item: it is encoded the way it would be sent and handed to
+// rulesIn, so an item is judged by exactly the decoded-string logic and the
+// exact rules a whole response is. There is no second scanner.
+func (g *guard) rulesInValue(v any) []string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		// Unreachable for the plain view structs used here. If it ever
+		// happens the item cannot be shown safely, and a rule id that no
+		// scanner emits says so without hiding the failure.
+		return []string{"dashboard.unencodable"}
+	}
+	return g.rulesIn(b)
 }
 
 // jsonStrings returns every string value in a JSON document, one per line.
@@ -124,6 +140,37 @@ func (g *guard) wrap(next http.Handler) http.Handler {
 		w.WriteHeader(gw.status)
 		_, _ = w.Write(gw.buf.Bytes())
 	})
+}
+
+var fallbackGuard = sync.OnceValue(func() *guard { return newGuard(slog.New(slog.DiscardHandler)) })
+
+// itemGuard is the guard whose scanner judges list items: the server's own,
+// which New always sets. The fallback only serves a Server assembled by hand,
+// so the per-item check can never be skipped for want of a guard.
+func (s *Server) itemGuard() *guard {
+	if s.guard != nil {
+		return s.guard
+	}
+	return fallbackGuard()
+}
+
+// routeOf names the matched route for logs: the method and pattern, never the
+// path (it carries ids a client chose).
+func routeOf(r *http.Request) string {
+	if r.Pattern == "" {
+		return r.Method + " (unmatched)"
+	}
+	return r.Method + " " + r.Pattern
+}
+
+// logWithheld records that one item of a list was replaced by a marker: the
+// route, the item's server-generated id and the rule ids, never the value.
+func (s *Server) logWithheld(r *http.Request, idKey, id string, rules []string, extra ...any) {
+	if s.log == nil {
+		return // a Server built without New (tests); New always sets a logger
+	}
+	args := append([]any{"route", routeOf(r), idKey, id, "rules", strings.Join(rules, ",")}, extra...)
+	s.log.Error("dashboard item withheld: it matched a credential rule", args...)
 }
 
 // guardWriter holds a response back until the guard has looked at it.

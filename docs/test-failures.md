@@ -290,3 +290,32 @@ in the test, with no product assertion weakened:
   missed the ref's `-bad` suffix.
 - TestHoldRefIsMaskedInListAndDetail: `UNIQUE constraint failed:
   users.username`, the test created the same user twice.
+
+## TestGuardCoversStoredNotes (internal/dashboard/data_test.go), per-item withholding
+
+- Error: none; this is an intended change of expectation, recorded here
+  because an existing assertion changed.
+- Reason: the test asserted that GET /api/audit is a whole-response 500 when
+  one entry holds a legacy note with a credential. The user decided that list
+  endpoints withhold only the offending item, so that page is now 200 with the
+  entry replaced by a marker naming the rule. The new assertion is at least as
+  strict: status 200, exactly one marker naming aws-access-key-id, and the key
+  absent from the body. The hold-detail 500 and the log check are unchanged.
+
+## TestAuditAPIDuringConcurrentAppends (internal/dashboard/auditapi_snapshot_test.go), with per-item withholding
+
+- Error: nil-pointer panic at guard.go:55, called from listAudit.
+- Suspected cause: a bug in the new code. The test builds a bare Server with
+  no guard, and the new per-item check called it unconditionally.
+- Fix: Server.itemGuard() falls back to a default guard, and the withheld-item
+  log line tolerates a nil logger. The test is unchanged.
+
+## TestLegacyAuditEntryBecomesAMarker (internal/dashboard/withheld_test.go), first run
+
+- Error: the legacy entry was not turned into a marker.
+- Suspected cause: a wrong premise in the new test. It planted the secret in
+  the entry's Ref, but refs are masked by DisplayRef before the check since the
+  ref-scanning fix, so a raw ref can no longer reach a response at all.
+- Fix: the test plants the secret where a legacy value is still shown as
+  stored (the entry's reasons, as a pre-check note would be; the hold test uses
+  the stored repo name). No assertion was weakened.

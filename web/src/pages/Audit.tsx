@@ -76,7 +76,21 @@ export default function Audit() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                  {data.entries.map((e) => (
+                  {data.entries.map((e) =>
+                    e.withheld ? (
+                      <tr key={e.hash || `${e.push_id}:${e.time}:${e.attempt}`} className="bg-amber-50 dark:bg-amber-950/40">
+                        <td className={`${td} whitespace-nowrap`}>{formatTime(e.time)}</td>
+                        <td className={`${td} font-semibold ${VERDICT_CLASS[e.verdict] ?? ''}`}>{e.verdict}</td>
+                        <td className={td} colSpan={5}>
+                          <div className="font-medium">
+                            Withheld: this entry contained a credential (rule {e.withheld_rules.join(', ')})
+                          </div>
+                          <div className="font-mono text-xs text-slate-600 dark:text-slate-400">
+                            push {e.push_id} · attempt {e.attempt} · {e.finding_count} findings · {e.hash}
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
                     <tr key={e.hash || `${e.push_id}:${e.time}:${e.attempt}`}>
                       <td className={`${td} whitespace-nowrap`}>{formatTime(e.time)}</td>
                       <td className={`${td} font-semibold ${VERDICT_CLASS[e.verdict] ?? ''}`}>{e.verdict}</td>
@@ -96,7 +110,8 @@ export default function Audit() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                    ),
+                  )}
                 </tbody>
               </table>
             </div>

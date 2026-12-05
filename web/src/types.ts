@@ -19,7 +19,22 @@ export interface HoldSummary {
   worst_severity: Severity | null
   finding_count: number
   expires_at: string | null
+  /** Absent on a normal row; a withheld row has withheld: true (WithheldHold). */
+  withheld?: false
 }
+
+/**
+ * A list row the server replaced because its text matched a credential rule.
+ * It carries only server-generated fields (no repo, ref or pusher).
+ */
+export interface WithheldHold {
+  id: string
+  created_at: string
+  withheld: true
+  withheld_rules: string[]
+}
+
+export type HoldListItem = HoldSummary | WithheldHold
 
 export interface Commit {
   sha: string
@@ -74,14 +89,30 @@ export interface AuditEntry {
   reasons: string[]
   attempt: number
   hash: string
+  /** Absent on a normal entry; a withheld entry has withheld: true (WithheldAuditEntry). */
+  withheld?: false
 }
+
+/** An audit entry the server replaced because its text matched a credential rule. */
+export interface WithheldAuditEntry {
+  time: string
+  push_id: string
+  verdict: string
+  finding_count: number
+  attempt: number
+  hash: string
+  withheld: true
+  withheld_rules: string[]
+}
+
+export type AuditListItem = AuditEntry | WithheldAuditEntry
 
 export interface AuditPage {
   verification: { ok: boolean; entries: number; error: string | null }
   total: number
   page: number
   per_page: number
-  entries: AuditEntry[]
+  entries: AuditListItem[]
 }
 
 export interface Overview {

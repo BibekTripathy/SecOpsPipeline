@@ -33,7 +33,22 @@ export default function Holds() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-              {holds.map((h) => (
+              {holds.map((h) =>
+                h.withheld ? (
+                  <tr key={h.id} className="bg-amber-50 dark:bg-amber-950/40">
+                    <td className={td}>
+                      <Link to={`/holds/${encodeURIComponent(h.id)}`} className={`${linkCls} font-mono text-xs`}>
+                        {h.id}
+                      </Link>
+                    </td>
+                    <td className={td} colSpan={5}>
+                      <span className="font-medium">
+                        Withheld: this entry contained a credential (rule {h.withheld_rules.join(', ')})
+                      </span>
+                      <span className="text-slate-600 dark:text-slate-400"> · created {formatTime(h.created_at)}</span>
+                    </td>
+                  </tr>
+                ) : (
                 <tr key={h.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                   <td className={td}>
                     <Link to={`/holds/${encodeURIComponent(h.id)}`} className={`${linkCls} font-medium`}>
@@ -47,7 +62,8 @@ export default function Holds() {
                   <td className={`${td} tabular-nums`}>{h.finding_count}</td>
                   <td className={td}>{formatTime(h.expires_at)}</td>
                 </tr>
-              ))}
+                ),
+              )}
             </tbody>
           </table>
         </div>

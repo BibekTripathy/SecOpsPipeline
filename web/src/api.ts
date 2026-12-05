@@ -2,7 +2,7 @@ import type {
   AuditPage,
   DecisionResult,
   HoldDetail,
-  HoldSummary,
+  HoldListItem,
   Overview,
   Session,
 } from './types'
@@ -65,7 +65,7 @@ export const api = {
   session: () => request<Session>('/api/session'),
   logout: (csrf: string) => request<null>('/api/session', { method: 'DELETE', csrf }),
   overview: () => request<Overview>('/api/overview'),
-  holds: () => request<{ holds: HoldSummary[] }>('/api/holds'),
+  holds: () => request<{ holds: HoldListItem[] }>('/api/holds'),
   hold: (id: string) => request<HoldDetail>(`/api/holds/${enc(id)}`),
   approve: (id: string, note: string, csrf: string) =>
     request<DecisionResult>(`/api/holds/${enc(id)}/approve`, { method: 'POST', body: { note }, csrf }),
