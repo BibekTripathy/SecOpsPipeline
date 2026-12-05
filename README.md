@@ -148,13 +148,13 @@ Measured: [detection report](docs/detection-report.md) ·
 
 ## Measured results
 
-**Detection** — 56 planted secrets across 27 file contexts, plus 27
+**Detection** — 61 planted secrets, plus 27
 look-alike negatives (UUIDs, git SHAs, checksums, public keys,
 `.env.example` templates, `os.Getenv` calls, CI secret interpolation):
 
 | Planted | Detected | Look-alikes | False positives |
 |---:|---:|---:|---:|
-| 56 | **56 (100%)** | 27 | **0** |
+| 61 | **61 (100%)** | 27 | **0** |
 
 *What that does not mean:* every case was written against a rule that already
 exists, so it shows **no regression**, not that nothing escapes. The corpus
@@ -175,8 +175,10 @@ Writing these benchmarks found two problems worth 18–22× between them: a
 
 ## Status
 
-The MVP is complete and tested: 149 test functions across 17 packages,
+The MVP is complete and tested: 317 test functions across 23 packages,
 including an end-to-end suite that drives a real `git push`.
+
+<!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->
 
 | Component | State |
 |---|---|
