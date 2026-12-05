@@ -35,9 +35,22 @@ scan:
   workers: 4
   timeout: 5m
   max_push_bytes: 536870912  # 512 MiB
-  # Verification tells a live credential from a rotated one, but it sends
-  # the matched secret to the provider. Off by default, deliberately.
-  verify_secrets: false
+  # Credential verification tells a live credential from a rotated one.
+  # WARNING: enabling a provider SENDS THE CREDENTIAL TO THAT PROVIDER.
+  # Every provider is off by default, deliberately; enable only the ones you
+  # accept sending matched secrets to. Answers only ever raise a finding's
+  # severity: an error, timeout or rejection never lowers it.
+  # verify:
+  #   github: {enabled: false, api_url: https://api.github.com}
+  #   slack:  {enabled: false, api_url: https://slack.com/api}
+  #   aws:    {enabled: false, sts_url: https://sts.amazonaws.com, region: us-east-1}
+  #   timeout: 5s             # per call
+  #   rate: 2                 # calls per second, shared by all providers and pushes
+  #   burst: 5
+  #   max_calls_per_push: 20
+  #   push_budget: 10s        # all verification for one push
+  #   cache_ttl: 1h
+  #   cache_entries: 10000
   require_signed_commits: false
 
   # Dockerfile, GitHub Actions, Terraform and Kubernetes checks. Local

@@ -359,3 +359,38 @@ assertion weakened:
   indentation in the match string), so validation was genuinely missing; the
   test caught it. The check is now in Validate. The same slip first left the
   Rule.Verification field out (`r.Verification undefined`).
+
+## TestVerificationRaisesAndLowersSeverity (internal/scanner/secrets), V2
+
+- Error: the package did not compile (`undefined: Verdict`, `undefined: Live`,
+  `undefined: Dead`, fakeVerifier does not implement Verifier). The test used
+  the old `Verify(ruleID, secret) Verdict` interface, which V2 replaced with
+  `VerifyAll(ctx, []Candidate) []Result`.
+- Suspected cause: not a bug in the new code. The test's expectation that a
+  dead (rejected) credential drops to Low contradicts the requirement that
+  verification never lowers severity.
+- Fix: the user approved rewriting the test in place, with the same name
+  and file. It now runs a push through `Scan`, because `ScanContent` never
+  verifies by design. For a non-entropy match (Medium) and an entropy match
+  (High) it requires:
+  - Verified raises the finding to Critical.
+  - Unverified and Unknown keep exactly the severity it has with verification
+    off.
+  The test also checks that base severity first. A comment in the test
+  records why the Low expectation was removed.
+
+## internal/scanner/secrets verify_test.go (V2), while it was written
+
+Mistakes in the new tests, each fixed in the test with no assertion
+weakened:
+
+- A `ghp_` test token was 35 characters after the prefix. The github-token
+  rule needs 36, so it did not match and the test saw no finding.
+- An AWS secret access key was 44 characters. The rule takes 40, so the
+  match was truncated and the companion compared unequal. The key is now 40.
+- TestSecretKeyInheritsItsPairsResult: the `aws_secret_access_key = "..."`
+  line also matches generic-assigned-secret. That finding correctly got
+  Unknown/no_provider, but the test's per-file expectations were written for
+  the AWS findings only, so it failed on it. This is correct behaviour, and
+  the test now skips that rule in its AWS-pairing loop. The generic rule's
+  status is asserted by TestEverySecretsFindingGetsAStatusAndNoticesDoNot.

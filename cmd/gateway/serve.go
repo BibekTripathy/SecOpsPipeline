@@ -27,6 +27,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/transport/githttp"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/upstream"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/verify"
 )
 
 func runServe(args []string) error {
@@ -138,11 +139,7 @@ func runServe(args []string) error {
 		return fmt.Errorf("resolve gateway binary path: %w", err)
 	}
 
-	var verifier secrets.Verifier
-	if cfg.Scan.Verify {
-		// TODO(verify): wire the per-provider verifiers once they exist.
-		log.Warn("verify_secrets is set but no verifiers are implemented yet")
-	}
+	verifier := buildVerifier(cfg, log)
 
 	scanners := scanner.NewRegistry(
 		gateway.NewSecretsScanner(verifier),
@@ -316,6 +313,47 @@ func runServe(args []string) error {
 	}
 	log.Info("gateway stopped")
 	return nil
+}
+
+// buildVerifier returns the credential verifier for pushes, or nil (the
+// interface's nil, so the scanner marks findings unknown/disabled) when no
+// provider is enabled. Only `gateway serve` verifies: `gateway scan` and the
+// review-note check always pass nil.
+func buildVerifier(cfg *config.Config, log *slog.Logger) secrets.Verifier {
+	v := cfg.Scan.Verify
+	var providers []verify.Provider
+
+	// PROVIDER REGISTRATION POINT: V3 adds the github and slack providers
+	// and V4 the aws provider here, each built from its config block and
+	// appended when enabled, e.g.
+	//	if v.GitHub.Enabled { providers = append(providers, verify.NewGitHub(...)) }
+	// Until a constructor exists an enabled provider is reported, not ignored.
+	for name, enabled := range map[string]bool{
+		"github": v.GitHub.Enabled, "slack": v.Slack.Enabled, "aws": v.AWS.Enabled,
+	} {
+		if enabled {
+			log.Warn("credential verification provider is enabled but not available in this build", "provider", name)
+		}
+	}
+
+	if len(providers) == 0 {
+		return nil
+	}
+	names := make([]string, len(providers))
+	for i, p := range providers {
+		names[i] = p.Name()
+	}
+	log.Warn("credential verification is on: matched credentials are SENT TO THEIR PROVIDER", "providers", names)
+	return verify.NewEngine(providers, verify.Options{
+		Timeout:         v.Timeout,
+		Rate:            v.Rate,
+		Burst:           v.Burst,
+		MaxCallsPerPush: v.MaxCallsPerPush,
+		PushBudget:      v.PushBudget,
+		CacheTTL:        v.CacheTTL,
+		CacheEntries:    v.CacheEntries,
+		Log:             log,
+	})
 }
 
 // newDepsScanner builds the dependency scanner from configuration.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/quarantine"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/verify"
 	"gopkg.in/yaml.v3"
 )
 
@@ -93,9 +94,13 @@ type ScanConfig struct {
 	// MaxPushBytes rejects pushes larger than this before scanning. Zero is
 	// unlimited.
 	MaxPushBytes int64 `yaml:"max_push_bytes"`
-	// Verify enables credential verification against third-party providers.
-	// Off by default: it sends the matched secret to the provider.
-	Verify bool `yaml:"verify_secrets"`
+	// Verify configures credential verification. Every provider is off by
+	// default: enabling one SENDS THE MATCHED CREDENTIAL TO THAT PROVIDER.
+	Verify VerifyConfig `yaml:"verify"`
+	// LegacyVerifySecrets is the removed scan.verify_secrets switch. It is
+	// only read to reject true with a pointer to the new settings; false is
+	// accepted and ignored.
+	LegacyVerifySecrets *bool `yaml:"verify_secrets"`
 	// RequireSignedCommits reports every unsigned commit.
 	RequireSignedCommits bool `yaml:"require_signed_commits"`
 	// IaC enables Dockerfile, GitHub Actions, Terraform and Kubernetes
@@ -105,6 +110,48 @@ type ScanConfig struct {
 	// Dependencies enables the OSV-backed dependency scanner. It makes a
 	// network call on any push that changes a manifest, so it is opt-in.
 	Dependencies DepsConfig `yaml:"dependencies"`
+}
+
+// VerifyConfig controls credential verification (scan.verify).
+type VerifyConfig struct {
+	GitHub VerifyGitHub `yaml:"github"`
+	Slack  VerifySlack  `yaml:"slack"`
+	AWS    VerifyAWS    `yaml:"aws"`
+
+	// Timeout bounds one provider call.
+	Timeout time.Duration `yaml:"timeout"`
+	// Rate is calls per second, shared by all providers and pushes.
+	Rate float64 `yaml:"rate"`
+	// Burst is how many calls may go out back to back.
+	Burst int `yaml:"burst"`
+	// MaxCallsPerPush caps provider calls for one push.
+	MaxCallsPerPush int `yaml:"max_calls_per_push"`
+	// PushBudget bounds all verification for one push.
+	PushBudget time.Duration `yaml:"push_budget"`
+	// CacheTTL is how long a definitive answer is remembered (in memory).
+	CacheTTL time.Duration `yaml:"cache_ttl"`
+	// CacheEntries bounds the answer cache.
+	CacheEntries int `yaml:"cache_entries"`
+}
+
+// VerifyGitHub verifies github-token findings with GET /user.
+type VerifyGitHub struct {
+	Enabled bool   `yaml:"enabled"`
+	APIURL  string `yaml:"api_url"`
+}
+
+// VerifySlack verifies slack-token findings with auth.test.
+type VerifySlack struct {
+	Enabled bool   `yaml:"enabled"`
+	APIURL  string `yaml:"api_url"`
+}
+
+// VerifyAWS verifies aws-access-key-id findings, with their secret key, with
+// sts:GetCallerIdentity.
+type VerifyAWS struct {
+	Enabled bool   `yaml:"enabled"`
+	STSURL  string `yaml:"sts_url"`
+	Region  string `yaml:"region"`
 }
 
 // DepsConfig controls the dependency scanner.
@@ -174,6 +221,18 @@ func Default() *Config {
 			Timeout:      5 * time.Minute,
 			MaxPushBytes: 512 << 20,
 			IaC:          true,
+			Verify: VerifyConfig{
+				GitHub:          VerifyGitHub{APIURL: "https://api.github.com"},
+				Slack:           VerifySlack{APIURL: "https://slack.com/api"},
+				AWS:             VerifyAWS{STSURL: "https://sts.amazonaws.com", Region: "us-east-1"},
+				Timeout:         5 * time.Second,
+				Rate:            2,
+				Burst:           5,
+				MaxCallsPerPush: 20,
+				PushBudget:      10 * time.Second,
+				CacheTTL:        time.Hour,
+				CacheEntries:    10000,
+			},
 		},
 		Upstream: UpstreamConfig{
 			ForwardTimeout:       2 * time.Minute,
@@ -228,6 +287,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Scan.Dependencies.Timeout < 0 {
 		return fmt.Errorf("scan.dependencies.timeout must not be negative")
+	}
+	if err := c.Scan.validateVerify(); err != nil {
+		return err
 	}
 	if c.Upstream.ForwardTimeout <= 0 {
 		return fmt.Errorf("upstream.forward_timeout must be positive")
@@ -290,6 +352,49 @@ func (c *Config) Validate() error {
 	case "", "text", "json":
 	default:
 		return fmt.Errorf("log.format %q is not text or json", c.Log.Format)
+	}
+	return nil
+}
+
+// validateVerify checks scan.verify and rejects the removed verify_secrets.
+func (s ScanConfig) validateVerify() error {
+	if s.LegacyVerifySecrets != nil && *s.LegacyVerifySecrets {
+		return fmt.Errorf("scan.verify_secrets is no longer supported: enable each provider with " +
+			"scan.verify.<provider>.enabled (github, slack, aws); enabling one sends the credential to that provider")
+	}
+	v := s.Verify
+	if v.Timeout <= 0 {
+		return fmt.Errorf("scan.verify.timeout must be positive")
+	}
+	if v.Rate <= 0 {
+		return fmt.Errorf("scan.verify.rate must be positive")
+	}
+	if v.Burst < 1 {
+		return fmt.Errorf("scan.verify.burst must be at least 1")
+	}
+	if v.MaxCallsPerPush < 1 {
+		return fmt.Errorf("scan.verify.max_calls_per_push must be at least 1")
+	}
+	if v.PushBudget <= 0 {
+		return fmt.Errorf("scan.verify.push_budget must be positive")
+	}
+	if v.CacheTTL <= 0 {
+		return fmt.Errorf("scan.verify.cache_ttl must be positive")
+	}
+	if v.CacheEntries < 1 {
+		return fmt.Errorf("scan.verify.cache_entries must be at least 1")
+	}
+	for _, e := range []struct{ key, url string }{
+		{"scan.verify.github.api_url", v.GitHub.APIURL},
+		{"scan.verify.slack.api_url", v.Slack.APIURL},
+		{"scan.verify.aws.sts_url", v.AWS.STSURL},
+	} {
+		if err := verify.ValidateEndpoint(e.url); err != nil {
+			return fmt.Errorf("%s %w", e.key, err)
+		}
+	}
+	if v.AWS.Region == "" {
+		return fmt.Errorf("scan.verify.aws.region is required")
 	}
 	return nil
 }

@@ -39,8 +39,10 @@ var Reasons = []string{ReasonBinary, ReasonTooLarge, ReasonExtension}
 // x.png, put a NUL byte first, or pad it past the limit.
 type Scanner struct {
 	Rules []Rule
-	// Verifier checks whether a matched credential is live. Nil disables
-	// verification, and every pattern match is reported unverified.
+	// Verifier checks whether matched credentials are live, once per Scan.
+	// Nil disables verification: every secrets finding is then reported
+	// Unknown with reason "disabled". Severity is computed the same either
+	// way; only a verified credential is raised, to critical.
 	Verifier Verifier
 	// MaxFileBytes is how much of a file is scanned. Generated bundles and
 	// vendored blobs are the main source of false positives and of scan
@@ -92,7 +94,7 @@ func (s *Scanner) limits(t *scanner.Target) (int64, []string) {
 // Scan reads each new file out of the quarantine repo and applies the rule
 // set line by line, then does the same for each new commit's message.
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
-	var out []finding.Finding
+	r := &run{}
 	max, globs := s.limits(t)
 
 	// Every blob the push introduces, so a secret added and later removed
@@ -107,14 +109,14 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 			continue // deleted
 		}
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return s.abort(ctx, r), err
 		}
 
 		content, size, err := t.ReadFilePrefix(ctx, f, max)
 		if err != nil {
-			return out, err
+			return s.abort(ctx, r), err
 		}
-		out = append(out, s.scanFile(ctx, f.Path, "", content, size, max, globs)...)
+		s.scanFile(ctx, r, f.Path, "", content, size, max, globs)
 	}
 
 	// A commit message is free text that the author controls and that
@@ -123,25 +125,25 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 	// and committer identities are free text too, and travel the same way.
 	for _, c := range t.Commits {
 		if err := ctx.Err(); err != nil {
-			return out, err
+			return s.abort(ctx, r), err
 		}
 		msg, size, author, committer, err := t.ReadCommit(ctx, c.Hash, max)
 		if err != nil {
-			return out, err
+			return s.abort(ctx, r), err
 		}
-		out = append(out, s.scanText(ctx, "commit:"+c.Hash, c.Hash, msg, size, max)...)
-		out = append(out, s.scanMeta(ctx, "author:"+c.Hash, c.Hash, "in commit author", author)...)
-		out = append(out, s.scanMeta(ctx, "committer:"+c.Hash, c.Hash, "in commit committer", committer)...)
+		s.scanText(ctx, r, "commit:"+c.Hash, c.Hash, msg, size, max)
+		s.scanMeta(ctx, r, "author:"+c.Hash, c.Hash, "in commit author", author)
+		s.scanMeta(ctx, r, "committer:"+c.Hash, c.Hash, "in commit committer", committer)
 	}
 
 	// Annotated tags carry a tagger identity and a message of their own.
 	for _, tg := range t.Tags {
-		out = append(out, s.scanMeta(ctx, "tagger:"+tg.Hash, tg.Hash, "in tagger", tg.Tagger)...)
+		s.scanMeta(ctx, r, "tagger:"+tg.Hash, tg.Hash, "in tagger", tg.Tagger)
 		msg := tg.Message
 		if max > 0 && int64(len(msg)) > max {
 			msg = msg[:max]
 		}
-		out = append(out, s.scanMeta(ctx, "tag:"+tg.Hash, tg.Hash, "in tag message", msg)...)
+		s.scanMeta(ctx, r, "tag:"+tg.Hash, tg.Hash, "in tag message", msg)
 	}
 
 	// The ref name is chosen by the pusher and recorded everywhere the push
@@ -154,21 +156,30 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 	// would stop people cleaning up a leaked branch through the gateway.
 	// The name is still masked wherever it is recorded or shown.
 	if t.Ref != "" && t.NewRev != gitutil.ZeroOID {
-		out = append(out, s.scanMeta(ctx, "ref:"+Mask(t.Ref), "", "in ref name", t.Ref)...)
+		s.scanMeta(ctx, r, "ref:"+Mask(t.Ref), "", "in ref name", t.Ref)
 	}
-	return out, nil
+	// One verification pass for the whole push, after every finding is in.
+	r.finish(ctx, s.Rules, s.Verifier)
+	return r.out, nil
 }
 
 // scanMeta scans a short piece of push metadata (a ref name, an identity, a
 // tag message) as text. what says where the match was, for the message; the
 // file is the attribution and must not carry the raw value.
-func (s *Scanner) scanMeta(ctx context.Context, file, commit, what, text string) []finding.Finding {
+func (s *Scanner) scanMeta(ctx context.Context, r *run, file, commit, what, text string) {
 	if text == "" {
-		return nil
+		return
 	}
-	m := &matcher{s: s, ctx: ctx, file: file, commit: commit, where: what}
+	m := &matcher{s: s, ctx: ctx, r: r, blob: r.newBlob(), file: file, commit: commit, where: what}
 	m.scan([]byte(text))
-	return m.out
+}
+
+// abort ends a scan that failed part way: the findings so far are returned
+// without a verification pass, so each secrets finding is Unknown/error
+// rather than claiming verification was off.
+func (s *Scanner) abort(ctx context.Context, r *run) []finding.Finding {
+	r.markAll(VerifyError)
+	return r.out
 }
 
 // ScanContent applies the rule set to one file's contents, with the
@@ -181,14 +192,25 @@ func (s *Scanner) ScanContent(ctx context.Context, filePath string, content []by
 	if s.MaxFileBytes > 0 && size > s.MaxFileBytes {
 		content = content[:s.MaxFileBytes]
 	}
-	return s.scanFile(ctx, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
+	return s.scanOne(ctx, filePath, content, size)
 }
 
 // ScanFile is ScanContent for a caller that read only a prefix of the file:
 // content is what was read and size the file's true length, so the cut is
 // reported as a skip. The local `scan` command uses it.
 func (s *Scanner) ScanFile(ctx context.Context, filePath string, content []byte, size int64) []finding.Finding {
-	return s.scanFile(ctx, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
+	return s.scanOne(ctx, filePath, content, size)
+}
+
+// scanOne scans one file for ScanContent and ScanFile. These entry points
+// never verify: the red-team corpus, the review-note check and the local
+// scan command must not send what they match to a third party, so the
+// verification pass runs with no verifier whatever Scanner.Verifier is.
+func (s *Scanner) scanOne(ctx context.Context, filePath string, content []byte, size int64) []finding.Finding {
+	r := &run{}
+	s.scanFile(ctx, r, filePath, "", content, size, s.MaxFileBytes, s.SkipPaths)
+	r.finish(ctx, s.Rules, nil)
+	return r.out
 }
 
 // scanFile decides what a file gets: content is the (possibly cut) prefix
@@ -198,24 +220,24 @@ func (s *Scanner) ScanFile(ctx context.Context, filePath string, content []byte,
 // Binary content is not scanned, because a pattern scan of compressed bytes
 // is noise, but it is reported -- and the name on the skip list only
 // changes the reason given, never whether text is scanned.
-func (s *Scanner) scanFile(ctx context.Context, filePath, commit string, content []byte, size, max int64, globs []string) []finding.Finding {
+func (s *Scanner) scanFile(ctx context.Context, r *run, filePath, commit string, content []byte, size, max int64, globs []string) {
 	if isBinary(content) {
 		reason := ReasonBinary
 		if matchesGlob(globs, filePath) {
 			reason = ReasonExtension
 		}
-		return []finding.Finding{skipped(filePath, commit, reason, size, max)}
+		r.out = append(r.out, skipped(filePath, commit, reason, size, max))
+		return
 	}
-	return s.scanText(ctx, filePath, commit, content, size, max)
+	s.scanText(ctx, r, filePath, commit, content, size, max)
 }
 
 // scanText scans text and, when it was cut at max, reports the cut.
-func (s *Scanner) scanText(ctx context.Context, filePath, commit string, content []byte, size, max int64) []finding.Finding {
-	var out []finding.Finding
+func (s *Scanner) scanText(ctx context.Context, r *run, filePath, commit string, content []byte, size, max int64) {
 	if size > int64(len(content)) {
-		out = append(out, skipped(filePath, commit, ReasonTooLarge, size, max))
+		r.out = append(r.out, skipped(filePath, commit, ReasonTooLarge, size, max))
 	}
-	return append(out, s.matchLines(ctx, filePath, commit, content)...)
+	s.matchLines(ctx, r, filePath, commit, content)
 }
 
 // skipped builds the finding that makes a skip visible. Low severity keeps
@@ -246,10 +268,9 @@ func skipped(filePath, commit, reason string, size, max int64) finding.Finding {
 
 // matchLines applies the rules to every line of text, and to base64 blobs
 // found within a line.
-func (s *Scanner) matchLines(ctx context.Context, filePath, commit string, content []byte) []finding.Finding {
-	m := &matcher{s: s, ctx: ctx, file: filePath, commit: commit}
+func (s *Scanner) matchLines(ctx context.Context, r *run, filePath, commit string, content []byte) {
+	m := &matcher{s: s, ctx: ctx, r: r, blob: r.newBlob(), file: filePath, commit: commit}
 	m.scan(content)
-	return m.out
 }
 
 // scan applies the rules to every line of content.
@@ -277,7 +298,10 @@ type matcher struct {
 	// where, when set, replaces "committed" in a finding's message, for
 	// matches in push metadata rather than in committed content.
 	where string
-	out   []finding.Finding
+	// r collects findings and the in-memory side table of raw matches; blob
+	// identifies this file, message or metadata value within it.
+	r    *run
+	blob int
 
 	// lower is reused across lines so the prefilter allocates nothing.
 	// Most lines of most files match no rule, and the prefilter is what
@@ -313,21 +337,9 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 			msg += " (" + encoding + "-encoded)"
 		}
 
-		// Verification is what separates a live credential from an
-		// example in a README. Only a verified hit is severe enough to
-		// block by default.
-		if rule.Verifiable && m.s.Verifier != nil {
-			switch m.s.Verifier.Verify(m.ctx, rule.ID, secret) {
-			case Live:
-				sev = finding.SeverityCritical
-				meta["verified"] = "live"
-			case Dead:
-				sev = finding.SeverityLow
-				meta["verified"] = "dead"
-			default:
-				meta["verified"] = "unknown"
-			}
-		} else if IsHighEntropy(secret) {
+		// Severity is the same with verification on or off; verification
+		// only raises a verified credential afterwards (see run.finish).
+		if IsHighEntropy(secret) {
 			sev = finding.SeverityHigh
 			meta["layer"] = "pattern+entropy"
 		}
@@ -335,7 +347,9 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 		if m.where != "" {
 			lineNo = 0 // metadata is not a file: there is no line to point at
 		}
-		m.out = append(m.out, finding.Finding{
+		// The raw secret goes to the side table only, never into the finding.
+		m.r.hits = append(m.r.hits, hit{fi: len(m.r.out), rule: rule.ID, secret: secret, blob: m.blob, line: lineNo})
+		m.r.out = append(m.r.out, finding.Finding{
 			RuleID:   rule.ID,
 			Severity: sev,
 			Message:  msg,

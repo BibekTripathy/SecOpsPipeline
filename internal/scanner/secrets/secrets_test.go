@@ -102,21 +102,50 @@ func TestSkipsGeneratedFiles(t *testing.T) {
 	}
 }
 
-type fakeVerifier struct{ v Verdict }
+// fakeVerifier answers every candidate with the same result.
+type fakeVerifier struct{ r Result }
 
-func (f fakeVerifier) Verify(context.Context, string, string) Verdict { return f.v }
-
-func TestVerificationRaisesAndLowersSeverity(t *testing.T) {
-	line := `key := "AKIAIOSFODNN7EXAMPLE"`
-
-	live := New(fakeVerifier{Live}).ScanContent(context.Background(), "a.go", []byte(line))
-	dead := New(fakeVerifier{Dead}).ScanContent(context.Background(), "a.go", []byte(line))
-
-	if sev, _ := finding.Max(live); sev != finding.SeverityCritical {
-		t.Errorf("live credential severity = %s, want critical", sev)
+func (f fakeVerifier) VerifyAll(_ context.Context, cs []Candidate) []Result {
+	out := make([]Result, len(cs))
+	for i := range out {
+		out[i] = f.r
 	}
-	if sev, _ := finding.Max(dead); sev != finding.SeverityLow {
-		t.Errorf("dead credential severity = %s, want low", sev)
+	return out
+}
+
+// The old expectation that a dead (rejected) credential drops to Low was
+// removed: the requirement is that verification never lowers severity. A
+// verified credential is raised to Critical; an unverified or unknown one
+// keeps exactly the severity it has with verification off.
+func TestVerificationRaisesAndLowersSeverity(t *testing.T) {
+	cases := []struct {
+		name, content string
+		base          finding.Severity
+	}{
+		{"non-entropy match", `key := "` + lowEntGH + `"`, finding.SeverityMedium},
+		{"entropy match", `key := "` + highEntGH + `"`, finding.SeverityHigh},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			files := map[string]string{"a.go": tc.content}
+			if sev, _ := finding.Max(scanWith(t, pushWith(t, files), nil)); sev != tc.base {
+				t.Fatalf("severity with verification off = %s, want %s", sev, tc.base)
+			}
+			for _, c := range []struct {
+				st   finding.Verification
+				want finding.Severity
+			}{
+				{finding.VerificationVerified, finding.SeverityCritical},
+				{finding.VerificationUnverified, tc.base},
+				{finding.VerificationUnknown, tc.base},
+			} {
+				v := fakeVerifier{Result{Status: c.st, Reason: VerifyProvider}}
+				got, _ := finding.Max(scanWith(t, pushWith(t, files), v))
+				if got != c.want {
+					t.Errorf("%s credential severity = %s, want %s", c.st, got, c.want)
+				}
+			}
+		})
 	}
 }
 

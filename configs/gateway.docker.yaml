@@ -30,7 +30,12 @@ scan:
   workers: 4
   timeout: 5m
   max_push_bytes: 536870912
-  verify_secrets: false
+  # Credential verification is off by default. WARNING: enabling a provider
+  # SENDS THE CREDENTIAL TO THAT PROVIDER. See gateway.example.yaml.
+  # verify:
+  #   github: {enabled: false}
+  #   slack:  {enabled: false}
+  #   aws:    {enabled: false}
   require_signed_commits: false
   iac: true
   dependencies:
