@@ -49,6 +49,17 @@ var ErrAlreadyApproved = errors.New("already approved")
 // expired, so it can no longer be approved.
 var ErrHoldConflict = errors.New("hold already resolved")
 
+// ErrNoteRequired is returned by Approve and Reject when the note is empty
+// (or only whitespace). Front ends map it to a "fix your input" answer
+// without matching on the message.
+var ErrNoteRequired = errors.New("a note is required")
+
+// ErrAuditUnavailable is returned (wrapped) when a decision could not be
+// recorded in the audit log. The decision is then rolled back, so the push is
+// still pending and nothing was forwarded; front ends report it as "service
+// unavailable" rather than as a server bug.
+var ErrAuditUnavailable = errors.New("audit log unavailable; the decision was not recorded and nothing changed")
+
 // AlreadyApprovedError says which push was approved before.
 type AlreadyApprovedError struct{ ID string }
 
@@ -235,7 +246,7 @@ func requireNote(who ReviewerIdentity, note, verb string) (string, error) {
 	}
 	note = strings.TrimSpace(note)
 	if note == "" {
-		return "", fmt.Errorf("a note is required: say why this push is %s", verb)
+		return "", fmt.Errorf("%w: say why this push is %s", ErrNoteRequired, verb)
 	}
 	return note, nil
 }
@@ -298,7 +309,7 @@ func (r *Reviewer) cleanup(ctx context.Context, h store.HeldPush) {
 // rolls the decision back.
 func (r *Reviewer) record(h store.HeldPush, verdict, actor, via, note string) error {
 	if r.Audit == nil {
-		return errors.New("audit log unavailable; the decision was not recorded and nothing changed")
+		return ErrAuditUnavailable
 	}
 	reasons := []string{"review: " + verdict}
 	if note != "" {
@@ -318,7 +329,7 @@ func (r *Reviewer) record(h store.HeldPush, verdict, actor, via, note string) er
 		FindingCount: len(h.Findings),
 		Reasons:      reasons,
 	}); err != nil {
-		return fmt.Errorf("audit log unavailable; the decision was not recorded and nothing changed: %w", err)
+		return fmt.Errorf("%w: %w", ErrAuditUnavailable, err)
 	}
 	return nil
 }

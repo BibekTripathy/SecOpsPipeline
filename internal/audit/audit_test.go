@@ -364,3 +364,38 @@ func TestCorruptMiddleLineIsNeverRepaired(t *testing.T) {
 		t.Error("repair altered more than the final line")
 	}
 }
+
+func TestWalkVisitsValidEntriesAndStopsAtABreak(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	for _, id := range []string{"a", "b", "c"} {
+		if _, err := l.Append(Entry{PushID: id, Verdict: "release"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var seen []string
+	n, err := Walk(path, func(seq int, e Entry) { seen = append(seen, fmt.Sprint(seq, e.PushID)) })
+	if err != nil || n != 3 || strings.Join(seen, ",") != "1a,2b,3c" {
+		t.Fatalf("Walk = %d %v %v", n, seen, err)
+	}
+
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(string(b), "\n")
+	lines[1] = strings.Replace(lines[1], `"release"`, `"block"`, 1)
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen = nil
+	n, err = Walk(path, func(_ int, e Entry) { seen = append(seen, e.PushID) })
+	if err == nil || n != 1 || strings.Join(seen, ",") != "a" {
+		t.Errorf("tampered Walk = %d %v %v, want 1 entry visited and an error", n, seen, err)
+	}
+	if vn, verr := Verify(path); vn != n || verr == nil || verr.Error() != err.Error() {
+		t.Errorf("Verify (%d, %v) disagrees with Walk (%d, %v)", vn, verr, n, err)
+	}
+}

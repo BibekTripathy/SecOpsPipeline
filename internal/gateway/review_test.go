@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -304,4 +305,31 @@ func TestResolvedHoldIsNotAuditedAgain(t *testing.T) {
 	if n := len(e.entries(t)); n != 1 {
 		t.Errorf("%d audit entries, want 1", n)
 	}
+}
+
+// Front ends map decisions to status codes with errors.Is, not by matching
+// message text, so the typed errors must survive the wrapping in decide.
+func TestReviewErrorsAreTyped(t *testing.T) {
+	ctx := context.Background()
+	e := newReviewEnv(t)
+
+	if _, err := e.r.Approve(ctx, "p1", e.who, "cli", "  "); !errors.Is(err, ErrNoteRequired) {
+		t.Errorf("Approve with a blank note = %v, want ErrNoteRequired", err)
+	}
+	if err := e.r.Reject(ctx, "p1", e.who, "cli", ""); !errors.Is(err, ErrNoteRequired) {
+		t.Errorf("Reject with no note = %v, want ErrNoteRequired", err)
+	}
+
+	e.closeAudit(t)
+	if _, err := e.r.Approve(ctx, "p1", e.who, "cli", "ok"); !errors.Is(err, ErrAuditUnavailable) {
+		t.Errorf("Approve with a dead audit log = %v, want ErrAuditUnavailable", err)
+	}
+	if err := e.r.Reject(ctx, "p1", e.who, "cli", "no"); !errors.Is(err, ErrAuditUnavailable) {
+		t.Errorf("Reject with a dead audit log = %v, want ErrAuditUnavailable", err)
+	}
+	e.r.Audit = nil
+	if err := e.r.Reject(ctx, "p1", e.who, "cli", "no"); !errors.Is(err, ErrAuditUnavailable) {
+		t.Errorf("Reject with no audit log = %v, want ErrAuditUnavailable", err)
+	}
+	e.assertUntouched(t)
 }

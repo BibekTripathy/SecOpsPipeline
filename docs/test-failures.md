@@ -203,3 +203,13 @@
 - Fix: the expected status is 307. The security-header assertions on that
   redirect, which are what the test is for, are unchanged.
 
+
+## TestGuardWithholdsCredentials (internal/dashboard/data_test.go), first run
+
+- Error: the withheld-response log line did not contain the route
+  `GET /api/test/...`.
+- Suspected cause: a bug in the code. The guard logged only `r.Pattern`,
+  and the dashboard router registers patterns without the method, so the log
+  said which path was withheld but not which method.
+- Fix: the guard logs `r.Method + " " + r.Pattern`. The test and the secrets
+  rules are unchanged.

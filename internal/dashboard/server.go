@@ -19,6 +19,9 @@ import (
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 	"github.com/BibekTripathy/SecOpsPipeline/web"
 )
 
@@ -31,16 +34,44 @@ type Authenticator interface {
 }
 
 // Options configures a Server. Auth is required; the rest have defaults.
-//
-// The later data endpoints will add their dependencies (hold store, audit
-// log, metrics registry) here as further fields, so the constructor keeps a
-// single, stable shape.
 type Options struct {
 	Auth   Authenticator
 	Log    *slog.Logger
 	Config config.DashboardConfig
 	// Now is the clock; tests replace it to expire sessions.
 	Now func() time.Time
+	// Data feeds the JSON data endpoints. The zero value serves only login
+	// and the SPA (used by the session tests).
+	Data Data
+}
+
+// Data is what the holds, audit and overview endpoints read and act on.
+// Either leave it all unset (no data routes) or set every field.
+type Data struct {
+	// DB is the hold and forward store.
+	DB *store.DB
+	// Reviewer decides holds. It must be the same type the `gateway review`
+	// CLI uses, built over the serve process's audit log and outbox, so
+	// approving here is exactly approving there.
+	Reviewer *gateway.Reviewer
+	// AuditPath is the audit log file, read (never written) by /api/audit.
+	AuditPath string
+	// Metrics supplies the verdict counters for /api/overview.
+	Metrics *metrics.Registry
+	// HoldExpiry is the configured hold_expiry; zero means holds never expire.
+	HoldExpiry time.Duration
+}
+
+func (d Data) enabled() bool { return d.DB != nil }
+
+func (d Data) validate() error {
+	if !d.enabled() {
+		return nil
+	}
+	if d.Reviewer == nil || d.AuditPath == "" || d.Metrics == nil {
+		return errors.New("dashboard: Data needs DB, Reviewer, AuditPath and Metrics together")
+	}
+	return nil
 }
 
 // Server is the dashboard backend. Create it with New and mount Handler.
@@ -54,6 +85,9 @@ type Server struct {
 	handler  http.Handler
 	index    []byte
 	assets   fs.FS
+	data     Data
+	audit    auditCache
+	guard    *guard
 }
 
 // New builds a Server. It fails only if the embedded SPA is missing, which
@@ -61,6 +95,9 @@ type Server struct {
 func New(opts Options) (*Server, error) {
 	if opts.Auth == nil {
 		return nil, errors.New("dashboard: Options.Auth is required")
+	}
+	if err := opts.Data.validate(); err != nil {
+		return nil, err
 	}
 	if opts.Config.SessionTTL <= 0 {
 		return nil, errors.New("dashboard: session TTL must be positive")
@@ -82,6 +119,7 @@ func New(opts Options) (*Server, error) {
 		sessions: newSessionStore(),
 		index:    index,
 		assets:   dist,
+		data:     opts.Data,
 	}
 	if s.log == nil {
 		s.log = slog.New(slog.DiscardHandler)
@@ -90,6 +128,8 @@ func New(opts Options) (*Server, error) {
 		s.now = time.Now
 	}
 
+	s.guard = newGuard(s.log)
+	s.audit.path = opts.Data.AuditPath
 	s.router = newRouter(s.apiNotFound)
 	s.router.handle(http.MethodPost, "/api/session", http.HandlerFunc(s.login))
 	s.router.handle(http.MethodGet, "/api/session", s.protect(http.HandlerFunc(s.currentSession)))
@@ -98,7 +138,8 @@ func New(opts Options) (*Server, error) {
 
 	root := http.NewServeMux()
 	root.Handle("/dashboard/", http.HandlerFunc(s.serveSPA))
-	root.Handle("/api/", s.router)
+	// Every /api/ response, handler-written or not, passes the redaction guard.
+	root.Handle("/api/", s.guard.wrap(s.router))
 	s.handler = securityHeaders(root)
 	return s, nil
 }
@@ -107,10 +148,21 @@ func New(opts Options) (*Server, error) {
 // /api/...; everything it writes carries the security headers.
 func (s *Server) Handler() http.Handler { return s.handler }
 
-// registerDataRoutes is where the holds, audit and overview endpoints attach,
-// each through s.protect(...) so they get session and CSRF enforcement for
-// free. It is empty until the data subtask lands.
-func (s *Server) registerDataRoutes() {}
+// registerDataRoutes attaches the holds, audit and overview endpoints, each
+// through s.protect so they get session and CSRF enforcement. Without Data
+// (the session tests) nothing is registered and /api/holds is a plain 404.
+func (s *Server) registerDataRoutes() {
+	if !s.data.enabled() {
+		return
+	}
+	get, post := http.MethodGet, http.MethodPost
+	s.router.handle(get, "/api/holds", s.protect(http.HandlerFunc(s.listHolds)))
+	s.router.handle(get, "/api/holds/{id}", s.protect(http.HandlerFunc(s.showHold)))
+	s.router.handle(post, "/api/holds/{id}/approve", s.protect(http.HandlerFunc(s.approveHold)))
+	s.router.handle(post, "/api/holds/{id}/reject", s.protect(http.HandlerFunc(s.rejectHold)))
+	s.router.handle(get, "/api/audit", s.protect(http.HandlerFunc(s.listAudit)))
+	s.router.handle(get, "/api/overview", s.protect(http.HandlerFunc(s.overview)))
+}
 
 // protect wraps a data handler with the session check and, for state-changing
 // methods, CSRF validation. The handler can read who is calling with

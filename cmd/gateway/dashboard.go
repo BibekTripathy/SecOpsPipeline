@@ -52,8 +52,11 @@ func shouldMountDashboard(adminListen string, cfg config.DashboardConfig) (mount
 
 // mountDashboard attaches the dashboard to the admin mux when the rules above
 // allow it, and says what it did in the log.
+//
+// data carries what the JSON endpoints need (the serve process's reviewer,
+// audit log path and metrics); its zero value serves login and the SPA only.
 func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.DashboardConfig,
-	db *store.DB, log *slog.Logger) error {
+	db *store.DB, data dashboard.Data, log *slog.Logger) error {
 
 	mount, warning := shouldMountDashboard(adminListen, cfg)
 	if warning != "" {
@@ -62,7 +65,7 @@ func mountDashboard(mux *http.ServeMux, adminListen string, cfg config.Dashboard
 	if !mount {
 		return nil
 	}
-	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg})
+	srv, err := dashboard.New(dashboard.Options{Auth: db, Log: log, Config: cfg, Data: data})
 	if err != nil {
 		return err
 	}

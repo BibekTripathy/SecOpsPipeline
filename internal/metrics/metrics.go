@@ -61,6 +61,26 @@ func (r *Registry) ObserveVerdict(verdict string) {
 	r.pushesTotal[verdict]++
 }
 
+// Snapshot is a point-in-time copy of the counters a status page needs.
+type Snapshot struct {
+	// Verdicts counts pushes by final verdict string ("release", "block",
+	// "hold") since StartedAt.
+	Verdicts  map[string]uint64
+	StartedAt time.Time
+}
+
+// Snapshot copies the verdict counters and start time under the read lock, so
+// callers never touch the registry's maps.
+func (r *Registry) Snapshot() Snapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v := make(map[string]uint64, len(r.pushesTotal))
+	for k, n := range r.pushesTotal {
+		v[k] = n
+	}
+	return Snapshot{Verdicts: v, StartedAt: r.startedAt}
+}
+
 // ObserveScan records how long a push took to scan.
 func (r *Registry) ObserveScan(d time.Duration) {
 	seconds := d.Seconds()

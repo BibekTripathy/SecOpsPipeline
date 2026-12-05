@@ -254,6 +254,13 @@ func Verify(filename string) (int, error) {
 	return walk(filename, nil)
 }
 
+// Walk is Verify that also hands every valid entry to visit (1-based
+// position), in one pass. On a broken chain it returns the count and error
+// Verify would, after visiting the entries before the break. It only reads.
+func Walk(filename string, visit func(seq int, e Entry)) (int, error) {
+	return walk(filename, visit)
+}
+
 // walk is Verify, calling visit (if non-nil) with the 1-based position of
 // each entry that passes. VerifyAnchors uses it to read hashes at anchored
 // positions in the same single pass.

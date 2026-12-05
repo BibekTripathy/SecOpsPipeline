@@ -259,3 +259,14 @@ func TestTokenIdentityTracksRevocationWithoutTouching(t *testing.T) {
 		t.Errorf("revoked error = %v, want ErrTokenRevoked", err)
 	}
 }
+
+func TestUsernameByID(t *testing.T) {
+	db, ctx := testDB(t)
+	u, _ := userWithToken(t, db, ctx, auth.ScopeReview)
+	if got, err := db.UsernameByID(ctx, u.ID); err != nil || got != "dev" {
+		t.Errorf("UsernameByID = %q, %v", got, err)
+	}
+	if _, err := db.UsernameByID(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown id = %v, want ErrNotFound", err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/baseline"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/dashboard"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/hook"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/metrics"
@@ -206,7 +207,19 @@ func runServe(args []string) error {
 			return db.SQL().PingContext(ctx)
 		}, gateway.Version)
 		// Only ever on the admin mux, never the git listener below.
-		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, log); err != nil {
+		// The dashboard decides holds through the same Reviewer the
+		// `gateway review` CLI builds, over this process's audit log and
+		// outbox, so there is one decision path and one audit writer.
+		data := dashboard.Data{
+			DB: db,
+			Reviewer: &gateway.Reviewer{
+				Config: cfg, DB: db, Audit: auditLog, Outbox: g.Outbox(),
+			},
+			AuditPath:  cfg.AuditLogPath(),
+			Metrics:    reg,
+			HoldExpiry: cfg.HoldExpiry,
+		}
+		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, log); err != nil {
 			return err
 		}
 		adminSrv = &http.Server{

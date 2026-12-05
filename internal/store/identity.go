@@ -44,6 +44,19 @@ func (db *DB) UserByUsername(ctx context.Context, username string) (auth.User, e
 	return scanUser(row)
 }
 
+// UsernameByID returns the username for a user id, or ErrNotFound.
+func (db *DB) UsernameByID(ctx context.Context, id string) (string, error) {
+	var name string
+	err := db.sql.QueryRowContext(ctx, `SELECT username FROM users WHERE id = ?`, id).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("look up user: %w", err)
+	}
+	return name, nil
+}
+
 // CreateToken stores a token record. The caller keeps the secret.
 func (db *DB) CreateToken(ctx context.Context, t auth.Token) error {
 	_, err := db.sql.ExecContext(ctx,

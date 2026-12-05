@@ -164,3 +164,24 @@ func TestRendersSkippedContent(t *testing.T) {
 		t.Errorf("series without a scanner label rendered:\n%s", out)
 	}
 }
+
+func TestSnapshotCopiesVerdictCounts(t *testing.T) {
+	r := New()
+	r.ObserveVerdict("release")
+	r.ObserveVerdict("release")
+	r.ObserveVerdict("hold")
+
+	snap := r.Snapshot()
+	if snap.Verdicts["release"] != 2 || snap.Verdicts["hold"] != 1 || snap.Verdicts["block"] != 0 {
+		t.Errorf("verdicts = %v", snap.Verdicts)
+	}
+	if snap.StartedAt.IsZero() {
+		t.Error("start time missing")
+	}
+	// The snapshot is a copy: later pushes and edits do not alias it.
+	snap.Verdicts["release"] = 99
+	r.ObserveVerdict("block")
+	if again := r.Snapshot(); again.Verdicts["release"] != 2 || again.Verdicts["block"] != 1 {
+		t.Errorf("registry changed through a snapshot: %v", again.Verdicts)
+	}
+}

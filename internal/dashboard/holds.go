@@ -1,0 +1,203 @@
+package dashboard
+
+import (
+	"errors"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
+)
+
+// holdSummary is one row of GET /api/holds.
+type holdSummary struct {
+	ID            string  `json:"id"`
+	Repo          string  `json:"repo"`
+	Ref           string  `json:"ref"`
+	Pusher        string  `json:"pusher"`
+	CreatedAt     string  `json:"created_at"`
+	Age           string  `json:"age"`
+	WorstSeverity *string `json:"worst_severity"`
+	FindingCount  int     `json:"finding_count"`
+	ExpiresAt     *string `json:"expires_at"`
+}
+
+// findingView is a finding as the dashboard shows it. It is built only from
+// gateway.FindingSummary and gateway.FindingLocation, the text the terminal
+// prints, and carries no Metadata, raw content or unredacted excerpt.
+type findingView struct {
+	Severity string `json:"severity"`
+	RuleID   string `json:"rule_id"`
+	Scanner  string `json:"scanner"`
+	Location string `json:"location"`
+	Summary  string `json:"summary"`
+}
+
+// holdDetail is GET /api/holds/{id}.
+type holdDetail struct {
+	ID               string        `json:"id"`
+	Repo             string        `json:"repo"`
+	Ref              string        `json:"ref"`
+	OldRev           string        `json:"old_rev"`
+	NewRev           string        `json:"new_rev"`
+	Pusher           string        `json:"pusher"`
+	CreatedAt        string        `json:"created_at"`
+	Age              string        `json:"age"`
+	ExpiresAt        *string       `json:"expires_at"`
+	State            string        `json:"state"`
+	ResolvedBy       *string       `json:"resolved_by"`
+	ResolutionNote   *string       `json:"resolution_note"`
+	Commits          []commitView  `json:"commits"`
+	CommitsTruncated bool          `json:"commits_truncated"`
+	Findings         []findingView `json:"findings"`
+	Reasons          []string      `json:"reasons"`
+}
+
+// The metrics registry is fed policy verdict strings (gateway.observeScan).
+const (
+	verdictRelease = policy.Release
+	verdictBlock   = policy.Block
+	verdictHold    = policy.Hold
+)
+
+func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// expiresAt is when a pending hold will be reclaimed; null when expiry is off
+// or the hold is already resolved (nothing left to expire).
+func (s *Server) expiresAt(h store.HeldPush) *string {
+	if s.data.HoldExpiry <= 0 || h.State != store.HeldPending {
+		return nil
+	}
+	v := rfc3339(h.CreatedAt.Add(s.data.HoldExpiry))
+	return &v
+}
+
+func findingViews(fs []finding.Finding) []findingView {
+	out := make([]findingView, 0, len(fs))
+	for _, f := range fs {
+		out = append(out, findingView{
+			Severity: f.Severity.String(),
+			RuleID:   f.RuleID,
+			Scanner:  f.Scanner,
+			Location: gateway.FindingLocation(f),
+			Summary:  gateway.FindingSummary(f),
+		})
+	}
+	return out
+}
+
+// listHolds answers GET /api/holds: pending holds the token may see, newest
+// first (the store already orders them). Holds for other repos are not listed.
+func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
+	p, _ := PrincipalFrom(r.Context())
+	held, err := s.data.DB.ListHeldPushes(r.Context(), store.HeldPending)
+	if err != nil {
+		s.log.Error("dashboard: list holds", "error", err)
+		writeError(w, http.StatusInternalServerError, "could not list holds")
+		return
+	}
+	rows := make([]holdSummary, 0, len(held))
+	for _, h := range held {
+		if !p.CanAccess(h.Repo) {
+			continue
+		}
+		row := holdSummary{
+			ID: h.ID, Repo: h.Repo, Ref: h.Ref, Pusher: h.ActorUsername,
+			CreatedAt: rfc3339(h.CreatedAt), Age: gateway.Waited(h.Age()),
+			FindingCount: len(h.Findings), ExpiresAt: s.expiresAt(h),
+		}
+		if sev, ok := finding.Max(h.Findings); ok {
+			v := sev.String()
+			row.WorstSeverity = &v
+		}
+		rows = append(rows, row)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"holds": rows})
+}
+
+// lookupHold loads the hold named in the URL. An unknown id and a repo the
+// token may not see are the same answer, so a restricted token cannot probe
+// for holds outside its allowlist. It writes the response when it fails.
+func (s *Server) lookupHold(w http.ResponseWriter, r *http.Request) (store.HeldPush, bool) {
+	p, _ := PrincipalFrom(r.Context())
+	h, err := s.data.DB.HeldPushByID(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, store.ErrNotFound), err == nil && !p.CanAccess(h.Repo):
+		writeError(w, http.StatusNotFound, "not found")
+		return store.HeldPush{}, false
+	case err != nil:
+		s.log.Error("dashboard: load hold", "push", r.PathValue("id"), "error", err)
+		writeError(w, http.StatusInternalServerError, "could not load the hold")
+		return store.HeldPush{}, false
+	}
+	return h, true
+}
+
+// showHold answers GET /api/holds/{id}.
+func (s *Server) showHold(w http.ResponseWriter, r *http.Request) {
+	h, ok := s.lookupHold(w, r)
+	if !ok {
+		return
+	}
+	d := holdDetail{
+		ID: h.ID, Repo: h.Repo, Ref: h.Ref, OldRev: h.OldRev, NewRev: h.NewRev,
+		Pusher: h.ActorUsername, CreatedAt: rfc3339(h.CreatedAt), Age: gateway.Waited(h.Age()),
+		ExpiresAt: s.expiresAt(h), State: string(h.State),
+		Findings: findingViews(h.Findings),
+		Reasons:  append([]string{}, h.Reasons...),
+	}
+	if h.ResolutionNote != "" {
+		d.ResolutionNote = &h.ResolutionNote
+	}
+	if h.ResolvedBy != "" {
+		name, err := s.data.DB.UsernameByID(r.Context(), h.ResolvedBy)
+		if err == nil {
+			d.ResolvedBy = &name
+		} else if !errors.Is(err, store.ErrNotFound) {
+			s.log.Warn("dashboard: resolve reviewer name", "push", h.ID, "error", err)
+		}
+	}
+	d.Commits, d.CommitsTruncated = s.commitsOf(r.Context(), h)
+	writeJSON(w, http.StatusOK, d)
+}
+
+// overview answers GET /api/overview. Verdict counts come from the metrics
+// registry (so they reset when the gateway restarts, which "since" says); the
+// two pending figures come from the store. All are instance-wide.
+func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
+	snap := s.data.Metrics.Snapshot()
+	held, err := s.data.DB.ListHeldPushes(r.Context(), store.HeldPending)
+	if err != nil {
+		s.log.Error("dashboard: overview holds", "error", err)
+		writeError(w, http.StatusInternalServerError, "could not read the overview")
+		return
+	}
+	fwd, err := s.data.DB.CountForwards(r.Context(), store.ForwardPending)
+	if err != nil {
+		s.log.Error("dashboard: overview forwards", "error", err)
+		writeError(w, http.StatusInternalServerError, "could not read the overview")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"since":           rfc3339(snap.StartedAt),
+		"released":        snap.Verdicts[string(verdictRelease)],
+		"blocked":         snap.Verdicts[string(verdictBlock)],
+		"held":            snap.Verdicts[string(verdictHold)],
+		"held_pending":    len(held),
+		"forward_pending": fwd,
+	})
+}
+
+// quarantineExists says whether the hold's objects are still on disk. Once a
+// hold is rejected, or its forward has landed, the repository is reclaimed.
+func quarantineExists(h store.HeldPush) bool {
+	if strings.TrimSpace(h.QuarantinePath) == "" {
+		return false
+	}
+	st, err := os.Stat(h.QuarantinePath)
+	return err == nil && st.IsDir()
+}

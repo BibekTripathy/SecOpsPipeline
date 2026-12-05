@@ -47,6 +47,13 @@ func (f *fixture) advance(d time.Duration) {
 
 func newFixture(t *testing.T, cfg config.DashboardConfig) *fixture {
 	t.Helper()
+	return newFixtureWith(t, cfg, nil)
+}
+
+// newFixtureWith is newFixture with a hook to adjust the Options (the data
+// tests add their dependencies there).
+func newFixtureWith(t *testing.T, cfg config.DashboardConfig, mutate func(*Options)) *fixture {
+	t.Helper()
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "gateway.db"))
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -57,12 +64,16 @@ func newFixture(t *testing.T, cfg config.DashboardConfig) *fixture {
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = 8 * time.Hour
 	}
-	srv, err := New(Options{
+	opts := Options{
 		Auth:   db,
 		Log:    slog.New(slog.NewTextHandler(f.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 		Config: cfg,
 		Now:    f.now,
-	})
+	}
+	if mutate != nil {
+		mutate(&opts)
+	}
+	srv, err := New(opts)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

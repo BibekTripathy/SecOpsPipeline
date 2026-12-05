@@ -1,0 +1,147 @@
+package dashboard
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+
+	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
+)
+
+// withheldMessage is what a client sees instead of a body the guard stopped.
+const withheldMessage = "response withheld: it would have contained a credential"
+
+// guard is the last line of defence for redaction. Handlers are written to
+// emit only redacted text, but one slip (a new field, a note a reviewer pasted
+// a token into, a commit author name) must not become a leak, so every /api/
+// response is scanned before any byte reaches the client.
+//
+// It uses the push path's own secrets scanner with its default rules, so the
+// dashboard and the gateway agree on what a credential looks like, and no rule
+// is relaxed or duplicated here.
+type guard struct {
+	scan *secrets.Scanner
+	log  *slog.Logger
+}
+
+func newGuard(log *slog.Logger) *guard {
+	sc := secrets.New(nil)
+	// Zero means "no cap" (see Scanner.ScanContent): a response is bounded by
+	// its handler, and a cap would leave everything past it unscanned.
+	sc.MaxFileBytes = 0
+	return &guard{scan: sc, log: log}
+}
+
+// rulesIn returns the ids of the rules that fire on a response body, sorted.
+//
+// For JSON the scan runs over the decoded string values, one per line, and not
+// over the encoded text. Two reasons: JSON escaping (\" and \n) would hide a
+// match such as password=\"...\" from line-based rules, and field names are
+// fixed by our own code, never data, yet names like "author" or "csrf_token"
+// trip the generic-assigned-secret rule when followed by a value of 12+
+// characters ("author":"dependabot[bot]"). Scanning values keeps every rule
+// at full strength on everything an outsider can influence.
+func (g *guard) rulesIn(body []byte) []string {
+	text := body
+	if vals, ok := jsonStrings(body); ok {
+		text = vals
+	}
+	seen := map[string]bool{}
+	for _, f := range g.scan.ScanContent(context.Background(), "response", text) {
+		if _, skip := finding.SkipScanner(f.RuleID); skip {
+			continue // secrets.skipped is a notice, not a detection
+		}
+		seen[f.RuleID] = true
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// jsonStrings returns every string value in a JSON document, one per line.
+func jsonStrings(body []byte) ([]byte, bool) {
+	var v any
+	if err := json.Unmarshal(body, &v); err != nil {
+		return nil, false
+	}
+	var out bytes.Buffer
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			out.WriteString(x)
+			out.WriteByte('\n')
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range x {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return out.Bytes(), true
+}
+
+// wrap buffers the response of next, scans it and either sends it unchanged or
+// replaces it with a fixed 500. Headers the handler set (cookies, Allow) are
+// kept either way; they carry no response text.
+func (g *guard) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gw := &guardWriter{ResponseWriter: w}
+		next.ServeHTTP(gw, r)
+		if gw.status == 0 {
+			return // the handler wrote nothing at all
+		}
+		if gw.buf.Len() > 0 {
+			if ids := g.rulesIn(gw.buf.Bytes()); len(ids) > 0 {
+				// Rule ids and the route only: never the match, the body or
+				// the path (it carries ids a client chose).
+				route := r.Method + " " + r.Pattern
+				if r.Pattern == "" {
+					route = r.Method + " (unmatched)"
+				}
+				g.log.Error("dashboard response withheld: it matched a credential rule",
+					"rules", strings.Join(ids, ","), "route", route, "status", gw.status)
+				body, _ := json.Marshal(map[string]string{"error": withheldMessage})
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Del("Content-Length")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write(append(body, '\n'))
+				return
+			}
+		}
+		w.WriteHeader(gw.status)
+		_, _ = w.Write(gw.buf.Bytes())
+	})
+}
+
+// guardWriter holds a response back until the guard has looked at it.
+type guardWriter struct {
+	http.ResponseWriter
+	status int
+	buf    bytes.Buffer
+}
+
+func (g *guardWriter) WriteHeader(code int) {
+	if g.status == 0 {
+		g.status = code
+	}
+}
+
+func (g *guardWriter) Write(b []byte) (int, error) {
+	if g.status == 0 {
+		g.status = http.StatusOK
+	}
+	return g.buf.Write(b)
+}
