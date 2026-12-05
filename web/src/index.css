@@ -1,0 +1,17 @@
+@import "tailwindcss" source(none);
+/* Only tracked frontend files feed class detection, so the output never
+   depends on what else is on disk (other repo files, untracked files). */
+@source "../index.html";
+@source "./";
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+  }
+  body {
+    @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-indigo-600 dark:outline-indigo-400;
+  }
+}

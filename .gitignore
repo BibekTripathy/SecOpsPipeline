@@ -39,3 +39,7 @@ data/
 
 # Built gateway binary at the repo root
 /gateway
+
+# Frontend (web/): dependencies are never committed; web/dist IS committed
+# (embedded into the gateway) and web/package-lock.json is scanned.
+web/node_modules/

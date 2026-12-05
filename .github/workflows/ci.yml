@@ -132,3 +132,38 @@ jobs:
           name: benchmark
           path: benchmark.txt
           retention-days: 30
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: install
+        run: npm ci
+
+      # Type-checks, builds, and runs scripts/check-csp.mjs (no inline
+      # script/style, no data: URLs) as the postbuild step.
+      - name: build
+        run: npm run build
+
+      # web/dist is committed and embedded in the gateway binary. A
+      # source change without a rebuilt dist fails here.
+      - name: committed build is current
+        run: |
+          git diff --exit-code -- dist
+          untracked=$(git ls-files --others --exclude-standard -- dist)
+          if [ -n "$untracked" ]; then
+            echo "Untracked build output (run 'make web' and commit):"
+            echo "$untracked"
+            exit 1
+          fi

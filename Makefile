@@ -3,7 +3,7 @@ PKG     := github.com/BibekTripathy/SecOpsPipeline
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X $(PKG)/internal/gateway.Version=$(VERSION)
 
-.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan
+.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan web web-check
 
 all: fmt vet test build
 
@@ -61,6 +61,18 @@ docker-smoke: docker
 # to pass the checks it enforces on everyone else.
 scan: build
 	./bin/$(BINARY) scan -baseline .gateway-baseline.yaml -policy configs/policy.example.yaml .
+
+# --- reviewer dashboard (web/) --------------------------------------
+
+# Rebuild the committed frontend bundle (web/dist, embedded into the
+# gateway). Needs the Node version in .nvmrc; `go build` itself does not.
+web:
+	cd web && npm ci && npm run build
+
+# Fails if the committed web/dist differs from a fresh build.
+web-check: web
+	git diff --exit-code web/dist
+	@test -z "$$(git ls-files --others --exclude-standard web/dist)" || { echo "web/dist has untracked files"; exit 1; }
 
 # Everything the CI pipeline checks, runnable locally.
 ci: fmt vet scan
