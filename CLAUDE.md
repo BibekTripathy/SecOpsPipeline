@@ -5,6 +5,10 @@
 ### Branch
 - Day-to-day work happens on the `dev` branch. Confirm you are on `dev` (or a branch cut from it) before making changes.
 
+### Commits
+- Commits are authored and committed as the repository owner's own git identity. If the environment's default git identity is someone else's (for example an AI tool's), set the repository's local `user.name` and `user.email` to the owner's identity before committing.
+- Never add `Co-Authored-By` trailers, session links, "Generated with" lines or any other AI-tool attribution to commit messages.
+
 ### Plan with Opus, implement with Sonnet/Haiku
 1. **Plan with Opus.** Every task starts with a plan written by an Opus model.
 2. **Split into subtasks.** The plan must break the task into small, independent, clearly scoped subtasks (files touched, expected behaviour, how to verify).
