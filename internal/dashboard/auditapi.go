@@ -2,7 +2,6 @@ package dashboard
 
 import (
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -31,22 +30,24 @@ type auditCache struct {
 }
 
 // load returns the entries and verification result for the log as it is now.
-// The file is stat'ed before it is walked, so an entry appended mid-walk makes
-// the next call walk again rather than trust a stale result.
+// The cache key is the snapshot (size+mtime) taken under the audit file's
+// shared lock, and the walk is bounded to that snapshot, so the key describes
+// exactly the bytes verified; an entry appended mid-walk is neither read nor
+// hidden by the cache, and the next call walks again.
 func (c *auditCache) load() ([]audit.Entry, error, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	st, err := os.Stat(c.path)
+	snap, err := audit.Snapshot(c.path)
 	if err != nil {
 		return nil, nil, err
 	}
-	if c.loaded && st.Size() == c.size && st.ModTime().Equal(c.mtime) {
+	if c.loaded && snap.Size == c.size && snap.ModTime.Equal(c.mtime) {
 		return c.entries, c.verr, nil
 	}
 	var entries []audit.Entry
-	_, verr := audit.Walk(c.path, func(_ int, e audit.Entry) { entries = append(entries, e) })
+	_, verr := audit.WalkSnapshot(c.path, snap, func(_ int, e audit.Entry) { entries = append(entries, e) })
 	c.walks++
-	c.size, c.mtime, c.loaded = st.Size(), st.ModTime(), true
+	c.size, c.mtime, c.loaded = snap.Size, snap.ModTime, true
 	c.entries, c.verr = entries, verr
 	return entries, verr, nil
 }

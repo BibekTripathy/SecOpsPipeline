@@ -248,8 +248,62 @@ func (l *Log) Close() error {
 	return l.f.Close()
 }
 
+// Snap is a consistent view of the log's end, taken under the file lock: the
+// size in bytes and the modification time at that instant.
+type Snap struct {
+	Size    int64
+	ModTime time.Time
+}
+
+// Snapshot reports the log's current end. Readers must use it (or Verify and
+// Walk, which do) rather than read to EOF, because a writer may be mid-append.
+//
+// Writers hold an exclusive flock for the whole of an append, so Snapshot
+// takes a shared flock on its own descriptor: it waits out any in-flight
+// append (in this process or another; flock locks belong to the open file
+// description) and then sees only whole appends. It stats and unlocks at once.
+// Holding the lock while reading would stall every writer, and is unnecessary:
+// the log is append-only, so the bytes below Size never change afterwards.
+func Snapshot(filename string) (Snap, error) {
+	f, snap, err := openSnapshot(filename)
+	if err != nil {
+		return Snap{}, err
+	}
+	f.Close()
+	return snap, nil
+}
+
+// openSnapshot opens the log read-only and snapshots it under LOCK_SH.
+func openSnapshot(filename string) (*os.File, Snap, error) {
+	f, err := os.Open(filename)
+	if err != nil {
+		return nil, Snap{}, fmt.Errorf("open audit log: %w", err)
+	}
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err != nil {
+		f.Close()
+		return nil, Snap{}, fmt.Errorf("lock audit log: %w", err)
+	}
+	st, err := f.Stat()
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	if err != nil {
+		f.Close()
+		return nil, Snap{}, fmt.Errorf("stat audit log: %w", err)
+	}
+	return f, Snap{Size: st.Size(), ModTime: st.ModTime()}, nil
+}
+
 // Verify walks the chain and returns the number of valid entries, or an error
-// naming the first entry that does not match.
+// naming the first entry that does not match. It verifies the log as of a
+// Snapshot: appends that land during the walk are not read, so a half-written
+// final line is never mistaken for corruption. A torn line that is already in
+// the file when the snapshot is taken (a crashed writer's residue, which only
+// Open/Append/Head repair) is still reported as an error.
 func Verify(filename string) (int, error) {
 	return walk(filename, nil)
 }
@@ -261,19 +315,34 @@ func Walk(filename string, visit func(seq int, e Entry)) (int, error) {
 	return walk(filename, visit)
 }
 
-// walk is Verify, calling visit (if non-nil) with the 1-based position of
-// each entry that passes. VerifyAnchors uses it to read hashes at anchored
-// positions in the same single pass.
-func walk(filename string, visit func(seq int, e Entry)) (int, error) {
+// WalkSnapshot is Walk bounded to a Snapshot the caller already holds, so a
+// cache keyed on snap describes exactly the bytes that were walked.
+func WalkSnapshot(filename string, snap Snap, visit func(seq int, e Entry)) (int, error) {
 	f, err := os.Open(filename)
 	if err != nil {
 		return 0, fmt.Errorf("open audit log: %w", err)
 	}
 	defer f.Close()
+	return walkReader(io.NewSectionReader(f, 0, snap.Size), visit)
+}
 
+// walk is Verify, calling visit (if non-nil) with the 1-based position of
+// each entry that passes. VerifyAnchors uses it to read hashes at anchored
+// positions in the same single pass.
+func walk(filename string, visit func(seq int, e Entry)) (int, error) {
+	f, snap, err := openSnapshot(filename)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	// Bound the read to the snapshot, without the lock: see Snapshot.
+	return walkReader(io.NewSectionReader(f, 0, snap.Size), visit)
+}
+
+func walkReader(r io.Reader, visit func(seq int, e Entry)) (int, error) {
 	prev := GenesisHash
 	n := 0
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		if len(sc.Bytes()) == 0 {

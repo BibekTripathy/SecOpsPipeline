@@ -213,3 +213,15 @@
   said which path was withheld but not which method.
 - Fix: the guard logs `r.Method + " " + r.Pattern`. The test and the secrets
   rules are unchanged.
+
+## TestUnlockedReaderFalseFailures / hammer helper (internal/audit/snapshot_test.go), first control run
+
+- Error: readers failed with "no such file or directory".
+- Suspected cause: a bug in the new test helper, not the code. Readers started
+  before any writer had created the log file, so the failures measured
+  start-up order rather than torn reads. The same ordering was a latent flake
+  in TestConcurrentVerifyAndWalkDuringAppends.
+- Fix: the helper opens every writer before starting readers. No assertion
+  changed. With that fixed, the old unlocked reader produced false
+  "unexpected end of JSON input" failures in 7 of 10 control runs (about 1% of
+  reads); the locked snapshot reader produced none.
