@@ -6,6 +6,7 @@ For developers pushing through it, and for whoever reviews held pushes.
 - [What a rejection looks like](#what-a-rejection-looks-like)
 - [Checking before you push](#checking-before-you-push)
 - [Reviewing held pushes](#reviewing-held-pushes)
+- [Reviewer dashboard](#reviewer-dashboard)
 - [CLI reference](#cli-reference)
 
 ---
@@ -46,8 +47,11 @@ The token is printed **once**. Only its SHA-256 digest is stored, so nobody —
 including the operator — can show it to you again. If you lose it, have it
 revoked and get a new one.
 
-Scopes: `push` forwards commits, `approve` releases held pushes, `admin`
-implies both.
+Scopes: `push` forwards commits; `review` signs in to the
+[reviewer dashboard](#reviewer-dashboard); `approve` is reserved and
+currently enforced nowhere; `admin` implies every scope. An unknown scope name
+is refused at issue time, so a typo such as `reveiw` is an error rather than a
+token that does nothing.
 
 #### Restricting a token to some repositories
 
@@ -177,8 +181,8 @@ Without `-deps` nothing touches the network.
 
 ## Reviewing held pushes
 
-A `hold` parks the push for a human. Anyone with the `approve` scope resolves
-it:
+A `hold` parks the push for a human. An operator resolves it from the command
+line, or a reviewer from the [dashboard](#reviewer-dashboard):
 
 ```sh
 gateway review -list
@@ -226,8 +230,19 @@ gateway review -reject  3adacafc974f035c -as alice -note "rotate the key first"
 > **Breaking change: `-note` is now required** with `-approve` and `-reject`.
 > A decision with no reason is worth little in an audit trail. Without a note
 > (or with a blank one) the command fails before it opens anything, and so does
-> any other front end, since the rule lives in the reviewer itself. Expiry
-> needs no note.
+> any other front end, since the rule lives in the reviewer itself. Automatic
+> expiry (`hold_expiry`, `-expire`) needs no note.
+
+The note goes into the audit log permanently and is shown on the dashboard, so
+the same rules apply on the CLI and in the dashboard. It is refused, with
+nothing recorded (no audit entry, no state change, no forwarding), when it is:
+
+- blank (after trimming surrounding whitespace);
+- longer than 2000 characters;
+- carrying a credential: the note is scanned with the secrets scanner's
+  patterns, and the error names the rule and the masked excerpt (for example
+  `aws-access-key-id: AKIA************MPLE`). Remove the credential and run the
+  command again. The note is never sent to a verifier.
 
 `-approve` prints `approved <id>; queued for forwarding (state: forwarded)` or
 `(state: pending retry)`. Approval means the push is **queued**; the first
@@ -272,8 +287,139 @@ by hand:
 gateway review -expire 168h
 ```
 
-Expiry is audited too (actor `system`). If the audit log cannot be written the
+Expiry needs no note. It is audited too (actor `system`). If the audit log cannot be written the
 holds stay pending, `gateway serve` logs an error and the next check retries.
+
+---
+
+## Reviewer dashboard
+
+A browser front end for the same reviewing the CLI does: see what is held, read
+the findings, approve or reject with a note, and browse the audit log. It calls
+the same `Reviewer` code as `gateway review`, so a decision made in the
+dashboard is audited and forwarded exactly like one made on the command line;
+its audit entry says `via: dashboard token <id>` instead of `via: cli`.
+
+<!-- screenshot: dashboard held pushes list (docs/images/dashboard-holds.png) -->
+
+<!-- screenshot: dashboard held-push detail (docs/images/dashboard-hold.png) -->
+
+### Enabling it
+
+It is configured by the [`dashboard:` block](configuration.md#dashboard). The
+code default is `enabled: true`; the example configs ship the block commented
+out. It is served by `gateway serve` on the **admin listener**
+(`admin_listen`, `127.0.0.1:9090` by default), never on the push listener:
+
+```
+http://127.0.0.1:9090/dashboard/
+```
+
+Because the login takes a personal access token, the dashboard **refuses to
+mount** when `admin_listen` is not a loopback address (`127.0.0.0/8`, `::1` or
+`localhost`) unless `dashboard.allow_remote: true`. An empty host (`:9090`) or
+`0.0.0.0` listens on every interface and counts as non-loopback. When it is
+enabled but refused, `gateway serve` logs a warning saying why and how to
+change it, and the rest of the admin endpoints keep working. The Docker image
+binds `admin_listen` to `0.0.0.0`, so the dashboard is off there until you set
+`allow_remote: true` (put TLS in front first and set `dashboard.origin`).
+With `admin_listen` empty there is no admin listener and no dashboard.
+
+To reach a loopback dashboard on a remote host, use an SSH tunnel
+(`ssh -L 9090:127.0.0.1:9090 gateway-host`) or a TLS reverse proxy.
+
+### Getting a review token
+
+The dashboard needs a token with the `review` scope (`admin` also works, as it
+implies every scope):
+
+```sh
+gateway token -user alice -issue dashboard -scopes review -repos acme/api
+```
+
+The token is printed once. A review token cannot push. `-repos` limits which
+repositories the reviewer can see: holds and audit entries for other
+repositories are hidden, and asking for such a hold by id gets the same `404`
+as an unknown id. Without `-repos` the token reaches every configured
+repository, and issuing it prints a warning.
+
+### Logging in
+
+Open `/dashboard/` and paste the token. It is sent once, to `POST
+/api/session`, and exchanged for a server-side session: the browser keeps only
+an `HttpOnly`, `SameSite=Strict` cookie holding a random session id (the token
+is not stored in the browser, the session or the logs). Over TLS, or when
+`dashboard.origin` is an `https://` URL (a TLS-terminating proxy in front), the
+cookie is `Secure` and named with the `__Host-` prefix; on plain HTTP, such as
+loopback, it has no prefix, because browsers refuse `__Host-` cookies there.
+
+- A session lasts `dashboard.session_ttl` (default `8h`). Sessions live in
+  memory, so restarting the gateway logs everyone out.
+- The token is **re-checked on every request**. Revoking it
+  (`gateway token -revoke <id>`), disabling the user or removing its `review`
+  scope ends the session on the next click, not at expiry.
+- A wrong, expired or revoked token gets `401`; a valid token without the
+  `review` scope gets `403`.
+- The login request must come from the dashboard's own origin; see
+  `dashboard.origin` if a proxy changes the scheme or host.
+
+### The pages
+
+| Page | Shows |
+|---|---|
+| **Overview** | verdict counts (released, blocked, held) **since the gateway process started**, plus the number of holds pending review and forwards still pending delivery |
+| **Held pushes** | pending holds, newest first: repository, ref, pusher, age, worst severity and finding count |
+| **Hold detail** | the push (repository, ref, revisions, pusher, state, expiry), its commits, the findings with the same text as the terminal (masked excerpts only), why it was held, and the approve and reject controls |
+| **Audit log** | the hash-chained log, newest first, with the chain verification result (entries checked, ok or the error) |
+
+### Approving and rejecting
+
+On a pending hold, type a note and choose **Approve** or **Reject**; a
+confirmation step shows your note before anything is sent. The note rules are
+those of the CLI (see [Reviewing held pushes](#reviewing-held-pushes)):
+**required, at most 2000 characters, and refused if it contains a credential**.
+A refused note gets `400` with the reason, and nothing is recorded.
+
+- **Approve says "queued", not "forwarded".** Approval commits the decision
+  and queues the push for delivery; the push may still be waiting for its
+  first attempt or for a retry if the upstream is down (see
+  [operations](operations.md#forward-outbox)). The audit log records the
+  delivery as a separate `forwarded` or `forward_failed` entry.
+- **Approving is idempotent.** Approving a hold that is already approved
+  (queued or forwarded) is a no-op: no audit entry, no second forward.
+- A hold that is already rejected or expired cannot be approved, and a hold
+  already resolved cannot be rejected; both answer `409`.
+- If the audit log cannot be written the answer is `503` and nothing
+  changed: the hold stays pending and nothing is forwarded.
+- Holds are not expired from the dashboard; automatic expiry still runs, and
+  `gateway review -expire` is the manual route.
+
+### When something is withheld
+
+The dashboard never shows a raw credential. Everything it sends is masked at
+the source, and every API response is also scanned with the secrets scanner's
+rules before it leaves the server. What a reviewer sees when that finds a
+credential:
+
+- **A commit message that a finding points at** is not shown; the commit
+  appears with "message withheld: it contains a finding".
+- **A row in the holds list or the audit log** whose text matches a
+  credential rule is replaced by a marker: "Withheld: this entry contained a
+  credential (rule ...)". It keeps only server-generated fields (for holds the
+  id and creation time; for audit entries the time, push id, verdict, finding
+  count, attempt and hash), and the rest of the list is shown as normal. Audit
+  entries written before refs were masked can never be rewritten, because the
+  log is hash-chained, so this is how those appear; withheld entries still
+  count toward the chain check.
+- **Any other response** that would contain a credential (the hold detail, for
+  example) is replaced by a fixed `500` ("response withheld: it would have
+  contained a credential"), and the server logs only the rule ids and the
+  route.
+
+A withheld item means the stored text itself matched a credential rule, so
+treat it like any other finding: rotate what leaked. The raw ref name of a
+push is kept only in the store and the quarantine repository (see
+[scanners](scanners.md#ref-names-identities-and-tags)).
 
 ---
 
@@ -284,7 +430,7 @@ holds stay pending, `gateway serve` logs an error and the next check retries.
 | `gateway serve -config <file>` | run the push gateway |
 | `gateway scan [paths]` | scan local files with the same rules a push gets |
 | `gateway user -create <name> [-email <addr>]` | create a user |
-| `gateway token -user <name> -issue <label> -scopes push[,approve,admin] [-repos acme/api,acme/*] [-ttl 720h]` | issue a token |
+| `gateway token -user <name> -issue <label> -scopes push[,review,approve,admin] [-repos acme/api,acme/*] [-ttl 720h]` | issue a token |
 | `gateway token -user <name> -list` | list a user's tokens and their state |
 | `gateway token -revoke <token-id>` | revoke a token |
 | `gateway review -list` | list pushes awaiting review |

@@ -132,7 +132,7 @@ The secret is redacted — a tool that reports a leak must not be a second leak.
 
 | Guide | For |
 |---|---|
-| **[Using the gateway](docs/usage.md)** | pushing, fixing a rejection, `gateway scan`, reviewing held pushes, full CLI |
+| **[Using the gateway](docs/usage.md)** | pushing, fixing a rejection, `gateway scan`, reviewing held pushes (CLI and dashboard), full CLI |
 | **[Configuration](docs/configuration.md)** | every setting, the data directory, startup validation |
 | **[Policy and baselines](docs/policy.md)** | turning findings into verdicts, accepting known findings |
 | **[Scanners](docs/scanners.md)** | what each one detects, and how to add one |
@@ -188,19 +188,24 @@ including an end-to-end suite that drives a real `git push`.
 | IaC scanner (Docker, Actions, Terraform, K8s) | working |
 | Commit signature scanner | working |
 | Policy engine, per-repo overrides, baselines | working |
-| Hold-for-approval + review CLI | working |
+| Hold-for-approval + review CLI (`-note` required) | working |
+| Reviewer web dashboard (admin listener, session login, approve/reject) | working |
+| `review` token scope (dashboard only; cannot push) | working |
+| Review notes: required, 2000 characters max, refused if they contain a credential | working |
+| Ref, author, committer and tag scanning; masked wherever shown | working |
+| Audit log read from a locked snapshot (no false failures mid-append) | working |
 | Hash-chained audit log, SARIF reports | working |
 | PAT auth, scopes, revocation | working |
 | Prometheus metrics, health endpoints | working |
 | Container image, CI/CD | working |
 | Credential verification | interface only |
-| Reviewer web dashboard | not started |
 | SAST, Sigstore/gitsign | not started |
 
 Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).
 The ones that would matter in production: credential verification has no
 provider implementations, so a rotated example key and a live production key
-look identical to the policy engine; and there is no web UI for reviewers.
+look identical to the policy engine; and the dashboard has no expire button
+and no login rate limiting.
 
 ### One deployment requirement
 

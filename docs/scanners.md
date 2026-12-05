@@ -142,8 +142,65 @@ What this does **not** do, and what to expect:
 Each new commit's message is scanned with the same rules. A credential pasted
 into a message is in the push but in no file. Findings are attributed to the
 commit: `commit` holds the sha and `file` is `commit:<sha>`, so baselines and
-`path_glob` rules can address them. Author names and emails, and annotated
-tag messages, are not scanned.
+`path_glob` rules can address them. Author and committer identities, annotated
+tags and ref names are scanned too; see the next section.
+
+### Ref names, identities and tags
+
+Free text the pusher controls travels with the push and is recorded wherever
+the push is, so the secrets scanner treats it as scanned content, with the same
+rules. A match is a normal finding (masked excerpt, same severity), so policy
+holds or blocks the push and it does not reach upstream unless a reviewer
+approves it. What is scanned, and how a finding is attributed in `file`:
+
+| Content | `file` | Notes |
+|---|---|---|
+| ref name | `ref:<masked ref>` | not scanned for a deletion (see below) |
+| each new commit's author identity | `author:<sha>` | `commit` holds the sha |
+| each new commit's committer identity | `committer:<sha>` | |
+| an annotated tag's tagger | `tagger:<sha>` | `<sha>` is the tag object |
+| an annotated tag's message | `tag:<sha>` | |
+
+The ref in `ref:<masked ref>` is already masked, so the finding never carries
+the raw value, and baselines and `path_glob` rules address that masked form.
+
+A **deletion** (new revision all zeros) does not have its ref name scanned: it
+sends nothing new upstream, and blocking it would stop people cleaning up a
+leaked branch. (In practice the gateway currently rejects a deletion push
+before scanning, and the rejection does not leak the ref; see the
+[roadmap](ROADMAP.md#honest-gaps).) The name is still masked wherever it is
+recorded or shown.
+
+#### Masking
+
+`secrets.Mask` replaces every match of the default rules in a string with its
+redaction, keeping the surrounding text readable (a base64 run that decodes to
+a credential is masked whole). It is idempotent. These sites apply it, through
+`gateway.DisplayRef`, `DisplayAuthor` and `DisplayError`:
+
+- audit entry refs, whether written for a push, an outbox delivery or a
+  review decision;
+- log fields and stored forward errors;
+- the `gateway review` output;
+- the dashboard's holds list, hold detail, audit page and commit authors;
+- the signature scanner's metadata.
+
+**The raw ref is kept only in the store and in the quarantine repository.**
+Forwarding an approved push needs the real name, so the push goes upstream
+under it; nothing that is logged, audited or shown carries it.
+
+#### Limits
+
+- `generic-assigned-secret` needs the value **quoted**
+  (`password = "..."`). An unquoted `password: hunter2hunter2` is not detected,
+  in a note, a message or a file.
+- A long masked value can still match `generic-assigned-secret`: the rule
+  accepts any run of 12 or more non-quote, non-space characters, and a mask
+  (first and last four characters around `*`) is such a run. Masking a value
+  does not guarantee that rescanning it in a quoted assignment finds nothing.
+- Rules bounded by `\b` miss a secret glued to word characters: a branch named
+  `release_AKIA...` has no word boundary before the key, so the AWS rule does
+  not fire.
 
 ### Encoded secrets
 

@@ -37,6 +37,15 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
 - [x] On-disk advisory cache that survives a restart
 - [x] Container image, CI, and a release pipeline with an image smoke test
 - [x] `gateway scan` for local files, used to gate this repository itself
+- [x] Reviewer web dashboard: session login with a `review` token scope,
+      held pushes, hold detail, approve/reject with a required note, audit log
+      browser, server-side redaction
+- [x] Review notes: required, at most 2000 characters, refused if they contain
+      a credential; a decision commits only if its audit entry was appended
+- [x] The secrets scanner covers ref names, author and committer identities
+      and annotated tags, masked wherever recorded or shown
+- [x] Audit readers take a locked snapshot, so a read during an append cannot
+      report a healthy log as broken
 
 ## MVP remaining
 
@@ -105,8 +114,15 @@ Things a reader should know are missing, rather than discover:
   pattern match is currently reported unverified. The practical effect is
   that a rotated example key and a live production key look the same to the
   policy engine.
-- **No web dashboard for reviewers.** `gateway review` is the only interface.
-  This is fine for a small team and will not scale to many held pushes.
+- **Reviewer dashboard gaps.** The dashboard exists (the former "no web
+  dashboard" gap is closed), but it has no expire button (expiry is automatic
+  or `gateway review -expire`), no rate limiting on login attempts, and its
+  overview counts verdicts since the gateway process started, so they reset
+  on restart.
+- **Ref deletions are rejected by the gateway.** A push that deletes a ref is
+  refused, so a leaked branch cannot be cleaned up through it. Deletion support
+  is a separate piece of work; the secrets scanner already skips the ref name
+  of a deletion so that it will not block one.
 - **No SAST.** Semgrep as a plugin is the intended route; writing a weak
   one in-house would be worse than having none.
 - **No Sigstore / gitsign.** Signature checking relies on the git binary's

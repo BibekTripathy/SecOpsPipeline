@@ -150,12 +150,14 @@ then synthesise a `report-status` rejection. It does not, for three reasons:
 |---|---|
 | `cmd/gateway` | CLI: `serve`, `scan`, `user`, `token`, `audit`, `policy`, `review`, `hook` |
 | `internal/transport/githttp` | smart-HTTP, Basic auth, repo-name validation |
-| `internal/gateway` | the orchestrator and the terminal renderer |
+| `internal/gateway` | the orchestrator, the terminal renderer and the `Reviewer` (approve, reject, expire) |
+| `internal/dashboard` | the reviewer dashboard backend: sessions, CSRF, headers, JSON API, response guard |
+| `web` | the dashboard's React source (`src/`) and its committed build (`dist/`), embedded in the binary |
 | `internal/quarantine` | mirrors and per-push bare repos |
 | `internal/hook` | pre-receive protocol, hook mode, socket server |
 | `internal/gitutil` | git plumbing: new commits, changed files, pushed blobs, batched blob reads |
 | `internal/scanner` | plugin interface and worker pool |
-| `internal/scanner/secrets` | patterns, entropy, verification interface |
+| `internal/scanner/secrets` | patterns, entropy, verification interface, `Mask` |
 | `internal/scanner/deps` | OSV-backed dependency scanning, Go/npm/PyPI |
 | `internal/scanner/signature` | commit signature checking |
 | `internal/scanner/iac` | Dockerfile, Actions, Terraform, Kubernetes rules |
@@ -205,7 +207,7 @@ design GitHub and GitLab use.
 
 PATs are stored as SHA-256 digests. A PAT is 256 bits of generated entropy,
 so a slow KDF defends against nothing and would add ~100ms of CPU to every
-push. User passwords, for the web login that does not exist yet, use bcrypt
+push. User passwords, for a password login the dashboard does not use (it takes PATs), use bcrypt
 at cost 12, because those are human-chosen.
 
 ### Token scopes
@@ -274,6 +276,92 @@ git path changes when it is.
 - history rewriting upstream. The gateway never force-pushes, but it cannot
   stop someone who can.
 
+## Reviewer dashboard
+
+A single-page app and JSON API (`internal/dashboard`, `web/`) for reviewing
+held pushes, served by `gateway serve`. It decides holds through the same
+`gateway.Reviewer` as `gateway review`, built over the serve process's audit
+log and outbox, so there is one decision path and one audit writer.
+
+**Embedded build.** `web/dist` is committed and embedded with `embed.FS`, so
+`go build` needs no Node toolchain. CI rebuilds it and fails if the committed
+build differs (`git diff --exit-code -- dist`, plus a check for untracked
+output).
+
+### Trust boundary and threat model
+
+- **Where it listens.** On the admin listener only, never the git listener.
+  It is mounted only when `admin_listen` is loopback, or `dashboard.allow_remote`
+  is set; otherwise `serve` logs why and starts without it. The gateway does
+  not terminate TLS, so remote use means a TLS proxy in front and
+  `dashboard.origin` set to its public URL.
+- **Authentication.** A PAT with the `review` scope (or `admin`) is posted once
+  and exchanged for a server-side session; the cookie holds only a random id
+  (`HttpOnly`, `SameSite=Strict`, and `Secure` with the `__Host-` prefix under
+  TLS or an `https://` origin). The PAT is not kept. On **every request** the
+  token is re-checked in the store, so revocation, a disabled user or a removed
+  scope ends the session at once, and the token's repository allowlist is
+  refreshed from it. A repository outside the allowlist is a `404`, the same as
+  an unknown one. If the store cannot answer, the request fails closed (`503`)
+  without destroying the session.
+- **CSRF.** Every state-changing request needs an `X-CSRF-Token` header
+  (constant-time compared to the session's token, readable only by the app
+  through `/api/session`) **and** a same-origin `Origin` header; a missing
+  `Origin` is refused. Login has no session yet, so it skips the token but
+  still needs the `Origin` check and a JSON body. `SameSite=Strict` is the
+  third layer.
+- **Content Security Policy.** Every response, API and error pages included,
+  carries:
+
+  ```
+  default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self';
+  connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  ```
+
+  plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin`. There
+  is no `unsafe-inline`: the build has no inline script or style, which is what
+  keeps an XSS bug from being exploitable. `/api/` responses are `no-store`.
+- **Redaction is server-side only.** The browser is never trusted to hide
+  anything. Findings use `FindingSummary`, the terminal's own text (masked
+  excerpt, never raw content). A commit subject a finding points at is
+  withheld. List endpoints (`/api/holds`, `/api/audit`) scan each item with the
+  push path's secrets rules and replace only an item that contains a credential
+  with a marker (`withheld: true`, the rule ids, and only server-generated
+  fields), so one bad row does not hide the rest. A **whole-response guard**
+  remains as a backstop: every `/api/` response is buffered and scanned, and a
+  hit becomes a fixed `500` that logs rule ids and the route, never the match.
+- **Notes are scanned before they are recorded.** A decision's note is
+  validated (required, at most 2000 characters, no credential) before anything
+  is written, because the audit log is permanent. The note is never logged.
+- **Fail-closed audit.** Approve and Reject claim the hold (`UPDATE ... WHERE
+  state = 'pending'`) in a database transaction, insert the outbox row for an
+  approval in it, append the audit entry while it is open, and commit only if
+  the append succeeded. If the audit log cannot be written the hold stays
+  pending and nothing is forwarded (`503`). An already-resolved hold writes no
+  second entry, so two concurrent approvals have one winner. One edge remains:
+  if the commit itself fails after the append, the log says decided while the
+  row is pending; it is logged loudly.
+- **Audit readers see a snapshot.** `Verify`, `Walk`, `VerifyAnchors` and the
+  dashboard's audit page open the log on their own descriptor, take a shared
+  `flock` (the lock writers take exclusively), record size and mtime, release
+  it, and read only up to that offset. The log is append-only, so those bytes
+  cannot change, and a read during an append no longer reports a healthy log as
+  broken. A torn final line already present at snapshot time, and tampering
+  inside the snapshot, are still errors.
+- **What is stored raw, and where.** The store and the quarantine repository
+  keep the raw ref, because forwarding an approved push needs it. The audit
+  log, the process logs, stored forward errors, the CLI and the dashboard carry
+  only the masked form (`secrets.Mask` through `gateway.DisplayRef`,
+  `DisplayAuthor` and `DisplayError`). Audit entries written before masking
+  existed cannot be rewritten (the log is hash-chained); the dashboard shows
+  them as withheld.
+
+**Not defended.** Anyone on the gateway host can reach a loopback dashboard,
+and a holder of a valid review token is trusted with what that token allows. There is no login rate limiting, so token guessing is limited only by
+the PAT's 256 bits of entropy. Session state is in memory, and the verdict
+counts on the overview page start from process start.
+
 ## Held pushes and git's own quarantine
 
 `receive-pack` has a quarantine of its own. Since git 2.11 incoming objects
@@ -313,7 +401,7 @@ See [ROADMAP.md](ROADMAP.md). The ones that matter most for correctness:
 
 - credential verification is an interface with no provider implementations,
   so every pattern match is reported unverified
-- there is no web dashboard for reviewers; `gateway review` is the only
-  interface
+- the reviewer dashboard has no expire button, no login rate limiting and
+  counts verdicts only since process start; ref deletions are rejected
 - advisories carrying neither a curated rating nor a CVSS vector fall back
   to Medium severity

@@ -4,6 +4,7 @@ Two files: the gateway config, and the policy it evaluates. Both ship as
 documented examples in [`configs/`](../configs).
 
 - [Gateway config](#gateway-config)
+- [Dashboard](#dashboard)
 - [Scanning](#scanning)
 - [Upstream credentials](#upstream-credentials)
 - [Audit](#audit)
@@ -70,6 +71,52 @@ data/
 **Back this up.** `audit.jsonl` is the record of every verdict the gateway has
 ever reached, and `quarantine/pushes/` holds the objects of any push currently
 awaiting review — losing it means those pushes can never be approved.
+
+---
+
+## Dashboard
+
+```yaml
+dashboard:
+  enabled: true               # the code default; see below
+  allow_remote: false         # mount on a non-loopback admin_listen
+  session_ttl: 8h             # how long a login lasts
+  origin: ""                  # public origin behind a TLS proxy, e.g. https://gateway.example.com
+```
+
+The [reviewer dashboard](usage.md#reviewer-dashboard) is served on the admin
+listener at `/dashboard/`, with its JSON API under `/api/`.
+
+| Setting | Default | Notes |
+|---|---|---|
+| `enabled` | `true` | Whether the dashboard is wanted. It is still mounted only when the admin listener is loopback or `allow_remote` is set, and never when `admin_listen` is empty. The shipped example configs leave the whole block commented out, so these defaults apply. |
+| `allow_remote` | `false` | Permits mounting on an `admin_listen` that is not loopback (`127.0.0.0/8`, `::1`, `localhost`; `0.0.0.0`, `::` and a bare `:9090` are not loopback). Off by default because the login accepts personal access tokens: reaching it over a network should be deliberate, and behind TLS. |
+| `session_ttl` | `8h` | Lifetime of a login. Must be positive. Sessions are held in memory, so a gateway restart also ends them. |
+| `origin` | *(empty)* | The `scheme://host[:port]` browsers use. Login and every state-changing request must carry an `Origin` header equal to it; empty means the request's own scheme and host. Set it behind a reverse proxy that terminates TLS, where the gateway would otherwise see its internal address. An `https://` origin also makes the session cookie `Secure` and `__Host-` prefixed. Must be an absolute `http` or `https` origin with no path, query, fragment or credentials. |
+
+When the dashboard is enabled but the admin listener is not loopback and
+`allow_remote` is off, `gateway serve` starts without it and logs a warning
+that says so. The Docker image binds `admin_listen` to `0.0.0.0`, so the
+dashboard stays off there until you set `allow_remote: true` (see
+[`configs/gateway.docker.yaml`](../configs/gateway.docker.yaml)); publish the
+port only behind TLS.
+
+The gateway does not terminate TLS itself. For remote use, put a TLS reverse
+proxy in front of the admin listener and set `origin` to its public URL.
+
+### The `review` token scope
+
+Signing in needs a token with the `review` scope (or `admin`, which implies
+every scope):
+
+```sh
+gateway token -user alice -issue dashboard -scopes review -repos acme/api
+```
+
+`review` allows viewing held pushes and the audit log and approving or
+rejecting holds, within the token's `-repos` allowlist. It does not allow
+pushing. The older `approve` scope remains reserved and is enforced nowhere.
+`-scopes` accepts only `push`, `approve`, `review` and `admin`.
 
 ---
 
@@ -272,6 +319,8 @@ pushes:
 - `upstream.fetch_timeout` is positive and the `limits` values are not
   negative
 - `audit.anchor_interval` is not negative
+- `dashboard.session_ttl` is positive and `dashboard.origin` is empty or a bare
+  `http(s)://host[:port]` origin
 - unknown YAML keys are an error, so a typo is caught rather than ignored
 
 A typo in one team's policy file **stops the gateway coming up**, where an
