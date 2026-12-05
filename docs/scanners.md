@@ -79,17 +79,82 @@ checksum.
 Where a provider offers a cheap read-only check, the scanner can ask whether
 the credential is actually live. **This is what separates a rotated example
 key from a working production key**, and it is why a policy can block verified
-secrets while only holding unverified guesses:
+secrets while only holding unverified guesses.
 
-| Verification | Severity |
+Three providers are built in. Each one is **off by default** and is enabled
+on its own under `scan.verify` (see [configuration](configuration.md#scanning)):
+
+| Provider | Rule | Check | Verified | Unverified |
+|---|---|---|---|---|
+| `github` | `github-token` | `GET {api_url}/user` with the token | HTTP 200 | HTTP 401 |
+| `slack` | `slack-token` | `POST {api_url}/auth.test` with the token | `ok: true` | `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive` |
+| `aws` | `aws-access-key-id` | a SigV4-signed `sts:GetCallerIdentity` | HTTP 200 | `InvalidClientTokenId`, `SignatureDoesNotMatch` |
+
+Any other answer is inconclusive, including a rate limit, a server error or a
+timeout. GitHub refuses installation tokens (`ghs_`) on `/user`, so those
+are always inconclusive.
+
+The AWS check needs the secret key as well as the key ID. Each
+`aws-access-key-id` is paired with the **nearest** `aws-secret-access-key`
+match in the same file, message or metadata value. It gets exactly one call,
+and no other combinations are tried. The secret key is used only to sign that
+request and is never sent. A key ID with no secret key in its blob is
+`unknown` with reason `missing_pair`. The secret key finding receives the
+same status as its key ID.
+
+**Enabling a provider sends the credentials it matches to that provider.**
+Turn one on only where that is acceptable.
+
+Every secrets finding has a status:
+
+| Status | Meaning | Severity |
+|---|---|---|
+| `verified` | the provider accepted the credential | raised to `critical` |
+| `unverified` | the provider definitively rejected it (revoked, expired, invalid) | unchanged |
+| `unknown` | not checked, or the check was inconclusive | unchanged |
+
+The base severity is exactly what it is with verification off: `medium`, or
+`high` if the entropy layer also fires. Verification never lowers a
+severity, so a rejected key keeps its base severity.
+
+Each finding's metadata key `verification_reason` says why it has its status:
+
+| Reason | Meaning |
 |---|---|
-| live | `critical` |
-| unverified | `medium`, or `high` if also high-entropy |
-| dead | `low` |
+| `disabled` | no provider is enabled, so nothing was checked |
+| `no_provider` | no enabled provider handles this rule |
+| `provider` | the provider gave a definitive answer |
+| `cached` | the answer came from the in-memory cache |
+| `error` | the check failed (transport error or unexpected response) |
+| `timeout` | the per-call timeout expired |
+| `rate_limited` | the shared rate limiter had no token free |
+| `push_cap` | the push reached `max_calls_per_push` |
+| `push_deadline` | the push used up its `push_budget` |
+| `missing_pair` | an AWS key ID had no secret key in its blob |
 
-**Off by default**, because it sends the matched secret to a third party. It
-is also currently an interface with no provider implementations, so every
-match is reported unverified — see [gaps](ROADMAP.md#honest-gaps).
+The policy engine evaluates every push twice: once with the real statuses,
+and once with every status treated as `unknown`. It applies the stricter of
+the two verdicts, so verification can never turn a block into a hold or a
+hold into a release. See [policy](policy.md#how-rules-are-evaluated).
+
+The result is shown in the terminal push output and in `gateway review` as
+" (verified live)", " (provider rejected it)" or " (verification
+inconclusive)". The last is left out when the reason is `disabled` or
+`no_provider`, because nothing was checked. The status is also in the SARIF
+result properties `verification` and `verification_reason`, and in the
+dashboard's hold-detail Verification column.
+
+**Never verified:** `gateway scan`, which runs locally and in CI, and the
+review-note credential check. Neither sends anything to a third party.
+
+Verification is bounded. Calls share one rate limiter, each has a timeout,
+and each push has a call cap and a time budget. Answers are cached in memory
+only, keyed by a SHA-256 hash of the rule, the secret and its paired secret key. Only
+`verified` and `unverified` answers are cached, never `unknown`. The raw
+secret is never logged, cached or put in an error. The HTTP client follows no
+redirects, and endpoints must use `https` (plain `http` is accepted only on
+loopback, for tests). The settings are in [configuration](configuration.md#scanning),
+and the `verification` rule field is in [policy](policy.md#policy).
 
 ### Redaction
 

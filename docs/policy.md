@@ -29,6 +29,11 @@ rules:
     min_severity: high
     action: block
 
+  - name: live-credential
+    scanner: secrets
+    verification: [verified]
+    action: block
+
   - name: unverified-secret-needs-review
     scanner: secrets
     min_severity: medium
@@ -56,11 +61,18 @@ rules:
 | `scanner` | plugin name (`secrets`, `deps`, `iac`, `signature`), or `*` |
 | `rule_id` | the finding's id; globs supported |
 | `min_severity` | `info` / `low` / `medium` / `high` / `critical` |
+| `verification` | a list of `verified`, `unverified` and/or `unknown`; matches only a secrets finding whose status is in the list. Findings from other scanners have no status and never match it |
 | `path_glob` | matched against the finding's file; `**` supported |
 | `action` | `release`, `block`, or `hold` |
 
 A rule matches a finding only if **every** field it sets matches. Fields left
 out are wildcards.
+
+`verification` depends on the gateway's `scan.verify` settings. With no
+provider enabled, every secrets finding is `unknown`, so a rule that lists
+only `verified` never matches. Enable a provider in the
+[configuration](configuration.md#scanning) to get `verified` and `unverified`
+answers. The statuses are described in [scanners](scanners.md#3-verification).
 
 ### Globs
 
@@ -178,6 +190,14 @@ rules:
 **Every rule is evaluated against every finding, and the strictest matching
 action wins.** Strictness is `block` > `hold` > `release`.
 
+Credential verification is evaluated twice. The verdict is computed once on
+the findings as they are, and once with every credential status treated as
+`unknown`. Severities are never lowered, so the second pass is at least as
+strict as the same push with verification off. The stricter of the two
+verdicts is applied. A `verification` rule can therefore
+make a push stricter, but a provider's answer can never make it more lenient:
+a `block` cannot become a `hold`, and a `hold` cannot become a `release`.
+
 This means **rule order in the file cannot change a verdict**. You can
 reorder, group and comment the file freely without worrying that you have
 quietly changed behaviour — which is the whole reason the engine is a plain
@@ -192,7 +212,7 @@ Validate before deploying:
 
 ```sh
 gateway policy -check configs/policy.example.yaml
-# policy configs/policy.example.yaml is valid: 7 rule(s), default release, fail_closed true
+# policy configs/policy.example.yaml is valid: 8 rule(s), default release, fail_closed true
 ```
 
 ---

@@ -175,7 +175,7 @@ Writing these benchmarks found two problems worth 18–22× between them: a
 
 ## Status
 
-The MVP is complete and tested: 470 test functions across 24 packages,
+The MVP is complete and tested: 567 test functions across 26 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->
@@ -198,14 +198,14 @@ including an end-to-end suite that drives a real `git push`.
 | PAT auth, scopes, revocation | working |
 | Prometheus metrics, health endpoints | working |
 | Container image, CI/CD | working |
-| Credential verification | interface only |
+| Credential verification | working (GitHub, Slack, AWS; off by default) |
 | SAST, Sigstore/gitsign | not started |
 
 Known gaps are listed plainly in [the roadmap](docs/ROADMAP.md#honest-gaps).
-The ones that would matter in production: credential verification has no
-provider implementations, so a rotated example key and a live production key
-look identical to the policy engine; and the dashboard has no expire button
-and no login rate limiting.
+The ones that would matter in production: credential verification covers
+GitHub, Slack and AWS only and is off by default, so for any other credential
+type a live key and a rotated one look the same to the policy engine; and the
+dashboard has no expire button and no login rate limiting.
 
 ### One deployment requirement
 

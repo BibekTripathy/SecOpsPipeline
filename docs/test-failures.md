@@ -428,3 +428,16 @@ The SigV4 signer matched AWS's published examples on the first run. Those
 are the IAM ListUsers canonical request, its hash, the string to sign and
 the signature, plus the signing-key derivation example. No expected value
 was changed.
+
+## TestDashboardDOMRedaction (test/e2e), clean-checkout check of the V5 commit
+
+- Error: `DASHBOARD_DOM_TEST=1 but the browser test cannot run:
+  web/node_modules/playwright is missing (run npm ci in web/)`.
+- Suspected cause: my verification script, not the code. A fresh worktree
+  has no web/node_modules, and the script ran the Go tests before
+  `make web-check`, which is the step that runs `npm ci`. The test is
+  designed to fail rather than skip when DASHBOARD_DOM_TEST=1 and Playwright
+  is missing, and it did.
+- Fix: the check now runs `npm ci` in web/ before the Go tests. The rerun
+  of `DASHBOARD_DOM_TEST=1 go test -race -count=1 ./test/e2e/` passed, the
+  browser test included. No code or test changed.

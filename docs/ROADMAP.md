@@ -58,10 +58,11 @@ All of it is now in place.
 
 From the doc, roughly in the order they pay off:
 
-- [ ] **Credential verification**: per-provider read-only checks behind the
-      existing `secrets.Verifier` interface (AWS STS, GitHub `/user`, Slack
-      `auth.test`, Stripe `/v1/account`). Needs a shared rate limiter and an
-      opt-out — it sends the secret to a third party.
+- [x] **Credential verification**: read-only checks for GitHub (`/user`),
+      Slack (`auth.test`) and AWS (STS `GetCallerIdentity`), each off by
+      default because it sends the credential to that provider. They share a
+      rate limiter, per-call timeouts and an in-memory cache. Stripe is not
+      done. See [scanners](scanners.md#3-verification).
 - [ ] **Sigstore / gitsign**: verify against the Fulcio root and the Rekor
       log instead of the local git keyring.
 - [ ] **SAST**: Semgrep as a plugin, running only over changed files.
@@ -109,11 +110,19 @@ hex-wrapped credentials that defeat the pattern layer.
 
 Things a reader should know are missing, rather than discover:
 
-- **Credential verification has no provider implementations.** The
-  `secrets.Verifier` interface and the severity plumbing exist, but every
-  pattern match is currently reported unverified. The practical effect is
-  that a rotated example key and a live production key look the same to the
-  policy engine.
+- **Verification covers three providers.** Stripe keys, Google API keys,
+  gateway tokens, JWTs, private keys and generic secret assignments have no
+  provider, so their findings are always `unknown` (reason `no_provider`). For those, a rotated example key and a live
+  production key look the same to the policy engine.
+- **`ghs_` installation tokens stay `unknown`.** GitHub's `/user` endpoint
+  refuses them, so they cannot be checked this way.
+- **`gateway scan` never verifies, by design.** Local and CI scans send
+  nothing to a third party, so their credential findings are always `unknown`.
+- **The verification cache is in memory.** It resets on restart, and the next
+  push re-checks each credential, subject to the rate limit.
+- **Verification adds latency to pushes.** A push that contains verifiable
+  credentials can wait up to `push_budget` (10 seconds by default) for the
+  providers.
 - **Reviewer dashboard gaps.** The dashboard exists (the former "no web
   dashboard" gap is closed), but it has no expire button (expiry is automatic
   or `gateway review -expire`), no rate limiting on login attempts, and its

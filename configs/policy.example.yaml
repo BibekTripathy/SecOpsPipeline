@@ -36,6 +36,13 @@ rules:
     min_severity: high
     action: block
 
+  # Only has an effect when a provider is enabled in the gateway config
+  # (scan.verify). A verified credential is also critical.
+  - name: live-credential
+    scanner: secrets
+    verification: [verified]
+    action: block
+
   - name: unverified-secret-needs-review
     scanner: secrets
     min_severity: medium

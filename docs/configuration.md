@@ -129,7 +129,17 @@ scan:
   max_push_bytes: 536870912   # 512 MiB uncompressed; larger pushes get 413
   iac: true
   require_signed_commits: false
-  verify_secrets: false
+  verify:
+    github: {enabled: false, api_url: https://api.github.com}
+    slack:  {enabled: false, api_url: https://slack.com/api}
+    aws:    {enabled: false, sts_url: https://sts.amazonaws.com, region: us-east-1}
+    timeout: 5s              # per provider call
+    rate: 2                  # calls per second, shared by all providers and pushes
+    burst: 5
+    max_calls_per_push: 20
+    push_budget: 10s         # all verification for one push
+    cache_ttl: 1h
+    cache_entries: 10000
   dependencies:
     enabled: false
     endpoint: ""              # an OSV mirror, for air-gapped deployments
@@ -141,11 +151,34 @@ scan:
 current four scanners, raising it past 4 buys nothing. It will matter when
 SAST lands.
 
-**`verify_secrets`** checks whether a matched credential is actually live, so
-a policy can block a working key while merely holding a rotated one. It is
-**off by default because it sends the matched secret to the provider.** Turn
-it on deliberately. (Currently an interface with no provider implementations,
-so it does nothing yet — see [gaps](ROADMAP.md#honest-gaps).)
+**`verify.<provider>.enabled`** turns on a live check of a matched credential,
+so a policy can block a working key while merely holding a rotated one. The
+providers are `github`, `slack` and `aws`, and each is **off by default.
+Enabling a provider sends the credentials it matches to that provider.** Turn
+one on only where that is acceptable. What each check does, and what its
+statuses mean, is in [scanners](scanners.md#3-verification).
+
+**`api_url`** (GitHub and Slack) and **`sts_url`** (AWS) set the endpoint each
+check calls. **`region`** is the AWS region the STS request is signed for.
+Endpoints must be `https`; plain `http` is accepted only on loopback, for
+tests. Redirects are never followed.
+
+**`timeout`**, **`rate`**, **`burst`**, **`max_calls_per_push`** and
+**`push_budget`** bound what verification costs a push. `timeout` applies to
+each provider call. `rate` and `burst` set one token bucket that every
+provider and every push shares. When it is empty, the finding is `unknown`
+with reason `rate_limited`, and the scanner does not wait. `max_calls_per_push`
+caps the calls in one push, and `push_budget` caps the verification time for
+one push. A push that contains verifiable credentials can take up to
+`push_budget` longer, which is 10 seconds by default.
+
+**`cache_ttl`** and **`cache_entries`** control the answer cache. Only
+`verified` and `unverified` answers are cached, never `unknown`. The cache is
+in memory, so it starts empty after a restart.
+
+**`verify_secrets`** has been removed. Setting it to `true` is now a startup
+error that names `scan.verify.<provider>.enabled`. Setting it to `false` is
+accepted and ignored.
 
 **`max_push_bytes`** is measured on the request body *after* gzip is
 undone, so a small compressed body that inflates past the limit is rejected

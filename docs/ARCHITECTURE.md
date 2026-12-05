@@ -157,7 +157,8 @@ then synthesise a `report-status` rejection. It does not, for three reasons:
 | `internal/hook` | pre-receive protocol, hook mode, socket server |
 | `internal/gitutil` | git plumbing: new commits, changed files, pushed blobs, batched blob reads |
 | `internal/scanner` | plugin interface and worker pool |
-| `internal/scanner/secrets` | patterns, entropy, verification interface, `Mask` |
+| `internal/scanner/secrets` | patterns, entropy, verification interface and reason codes, `Mask` |
+| `internal/verify` | credential verification engine and providers (github, slack, aws) |
 | `internal/scanner/deps` | OSV-backed dependency scanning, Go/npm/PyPI |
 | `internal/scanner/signature` | commit signature checking |
 | `internal/scanner/iac` | Dockerfile, Actions, Terraform, Kubernetes rules |
@@ -193,7 +194,7 @@ Register it in `cmd/gateway/serve.go`:
 
 ```go
 Scanners: scanner.NewRegistry(
-    secrets.New(verifier),
+    gateway.NewSecretsScanner(verifier),
     signature.New(cfg.Scan.RequireSignedCommits),
     yours.New(...),
 ),
@@ -399,8 +400,8 @@ Three places are concurrent and are what `make race` exists for:
 
 See [ROADMAP.md](ROADMAP.md). The ones that matter most for correctness:
 
-- credential verification is an interface with no provider implementations,
-  so every pattern match is reported unverified
+- credential verification covers GitHub, Slack and AWS only, and is off by
+  default; other credential types are never checked
 - the reviewer dashboard has no expire button, no login rate limiting and
   counts verdicts only since process start; ref deletions are rejected
 - advisories carrying neither a curated rating nor a CVSS vector fall back
