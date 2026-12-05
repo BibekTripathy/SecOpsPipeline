@@ -19,7 +19,7 @@ Derived from `Cloud & Security Project Ideas.pdf`, which sets the MVP at
 - [x] Admin CLI: `user`, `token`, `audit`, `policy`
 - [x] Forward every updated ref, not just the tip
 - [x] End-to-end tests: real `git push` against a running gateway
-- [x] Red-team corpus: 56 planted secrets, 27 look-alikes, published
+- [x] Red-team corpus: 61 planted secrets, 27 look-alikes, published
       detection rate and false positive count (`make redteam`)
 - [x] Scan-time benchmark vs push size (`make bench`), plus the two
       optimisations it paid for: a batched `git cat-file` reader and a
@@ -81,7 +81,7 @@ The doc is explicit about what reviewers look at, and all three are still
 open:
 
 1. a README with an architecture diagram — **done**
-2. one measured result — **done**: 100% detection over 56 planted secrets
+2. one measured result — **done**: 100% detection over 61 planted secrets
    with 0 false positives, and 43 ms to scan a 200-file push
 3. a short demo GIF — **unblocked**; the e2e suite shows the exact flow to record
 

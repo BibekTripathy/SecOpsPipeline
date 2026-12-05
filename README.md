@@ -175,7 +175,7 @@ Writing these benchmarks found two problems worth 18–22× between them: a
 
 ## Status
 
-The MVP is complete and tested: 317 test functions across 23 packages,
+The MVP is complete and tested: 470 test functions across 24 packages,
 including an end-to-end suite that drives a real `git push`.
 
 <!-- counted with: grep -rhE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | wc -l  and  grep -rlE '^func Test[A-Z_][A-Za-z0-9_]*\(t \*testing\.T\)' --include=*_test.go . | xargs -n1 dirname | sort -u | wc -l  (top-level Test functions, TestMain excluded; packages containing at least one) -->
