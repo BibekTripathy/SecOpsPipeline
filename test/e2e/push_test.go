@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
 )
 
@@ -297,7 +299,7 @@ func TestApprovingHeldPushForwardsTheScannedObjects(t *testing.T) {
 	}
 
 	reviewer := h.reviewer(t)
-	if err := reviewer.Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted risk"); err != nil {
+	if _, err := reviewer.Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted risk"); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -340,11 +342,11 @@ func TestHeldPushCannotBeApprovedTwice(t *testing.T) {
 	reviewer := h.reviewer(t)
 	ctx := context.Background()
 
-	if err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "first"); err != nil {
+	if _, err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "first"); err != nil {
 		t.Fatalf("first approve: %v", err)
 	}
-	if err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "second"); err == nil {
-		t.Error("the second approval should have been refused")
+	if _, err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "second"); !errors.Is(err, gateway.ErrAlreadyApproved) {
+		t.Errorf("second approval error = %v, want ErrAlreadyApproved", err)
 	}
 }
 
@@ -356,15 +358,15 @@ func TestReviewDecisionIsAudited(t *testing.T) {
 	h.push("main")
 
 	held := h.pendingReviews(t)
-	if err := h.reviewer(t).Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted"); err != nil {
+	if _, err := h.reviewer(t).Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted"); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
 	verdicts := h.auditVerdicts()
-	if len(verdicts) != 2 || verdicts[0] != "hold" || verdicts[1] != "approved" {
-		t.Errorf("audit verdicts = %v, want [hold approved]", verdicts)
+	if len(verdicts) != 3 || verdicts[0] != "hold" || verdicts[1] != "approved" || verdicts[2] != "forwarded" {
+		t.Errorf("audit verdicts = %v, want [hold approved forwarded]", verdicts)
 	}
-	if n, err := audit.Verify(h.cfg.AuditLogPath()); err != nil || n != 2 {
+	if n, err := audit.Verify(h.cfg.AuditLogPath()); err != nil || n != 3 {
 		t.Errorf("audit chain broken after a review: (%d, %v)", n, err)
 	}
 }

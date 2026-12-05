@@ -102,6 +102,27 @@ push goes through an outbox (`pending_forwards` in `gateway.db`):
    pending or dead (see `store.QuarantineRefs`). See "Startup sweep" in
    operations.md.
 
+**Approved held pushes use the same outbox.** `Reviewer.Approve` does not push
+on its own. In one database transaction it claims the hold (`pending` ->
+`approved`), inserts the push's `pending_forwards` row and appends the
+`approved` audit entry, then commits; so an approved hold always has its row,
+and an audit failure rolls back both. The first delivery attempt then runs
+through `Outbox.Attempt` on a context detached from the caller (plus
+`upstream.forward_timeout`), exactly like a released push, so an HTTP client
+that disconnects cannot cancel it. `forwarded` / `forward_failed` are
+separate audit entries from `approved`; failures are retried by the
+background retrier and `gateway retry`. `Approve` therefore reports
+"queued", not "forwarded". The row is keyed by the hold id, and enqueueing an
+existing id is a no-op (`pending_forwards.push_id` is the primary key), which
+is what makes approving twice harmless: the second call returns
+`ErrAlreadyApproved` and writes nothing.
+
+A multi-ref push is stored as one hold per ref (`id`, `id-1`, ...) sharing one
+quarantine directory, and each approved hold gets its own one-ref row. The
+directory is removed only when no pending hold and no outbox row still point
+at it (`store.QuarantineInUse`), by whichever of reject, expiry or delivery
+finishes last.
+
 Order is preserved per `(repo, ref)`: a newer push to a ref waits while an
 older pending push to the same ref exists, so a ref never moves backwards.
 Rows are leased (`claimed_until`) before an attempt, so a retrier and an

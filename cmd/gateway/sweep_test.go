@@ -109,9 +109,13 @@ func TestSweepKeepsEverythingReferencedAndRemovesOrphans(t *testing.T) {
 
 	// The held push can still be approved (and its directory is then
 	// reclaimed by the normal path).
-	r := &gateway.Reviewer{Config: ob.Config, DB: db, Audit: ob.Audit, Pusher: &upstream.Pusher{}}
+	// Approval is delivered through an outbox that shares the store and
+	// audit log but pushes for real, unlike ob's failing stub.
+	realOutbox := *ob
+	realOutbox.Pusher = &upstream.Pusher{}
+	r := &gateway.Reviewer{Config: ob.Config, DB: db, Audit: ob.Audit, Outbox: &realOutbox}
 	who := gateway.ReviewerIdentity{ID: user.ID, Username: user.Username}
-	if err := r.Approve(ctx, held.ID, who, "test", "ok"); err != nil {
+	if _, err := r.Approve(ctx, held.ID, who, "test", "ok"); err != nil {
 		t.Fatalf("approve after sweep: %v", err)
 	}
 	if got := gitOut(t, upstreamDir, "rev-parse", "refs/heads/held"); got != heldRev {
@@ -152,5 +156,45 @@ func TestSweepSkippedWhenStoreFails(t *testing.T) {
 	}
 	if gone(orphanLooking.Path) {
 		t.Fatal("directory deleted although references could not be determined")
+	}
+}
+
+// An approved hold whose first delivery failed is protected by its outbox
+// row, so the sweep must keep its quarantine directory.
+func TestSweepKeepsAnApprovedHoldQueuedInTheOutbox(t *testing.T) {
+	ctx := context.Background()
+	ob, db := retryFixture(t, &stubPusher{err: errors.New("upstream unreachable")})
+	qm, err := quarantine.New(t.TempDir(), quarantine.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	held, err := qm.Begin(ctx, "acme/api", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := db.CreateUser(ctx, auth.User{Username: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.CreateHeldPush(ctx, store.HeldPush{
+		ID: held.ID, Repo: "acme/api", Ref: "refs/heads/held", NewRev: strings.Repeat("a", 40),
+		ActorUserID: user.ID, QuarantinePath: held.Path,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r := &gateway.Reviewer{Config: ob.Config, DB: db, Audit: ob.Audit, Outbox: ob}
+	who := gateway.ReviewerIdentity{ID: user.ID, Username: user.Username}
+	if _, err := r.Approve(ctx, held.ID, who, "test", "ok"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ForwardByID(ctx, held.ID); err != nil {
+		t.Fatalf("approved hold has no outbox row: %v", err)
+	}
+
+	if err := sweepQuarantine(ctx, db, qm, 0, discardLog()); err != nil {
+		t.Fatal(err)
+	}
+	if gone(held.Path) {
+		t.Fatal("sweep removed the quarantine of an approved, undelivered push")
 	}
 }

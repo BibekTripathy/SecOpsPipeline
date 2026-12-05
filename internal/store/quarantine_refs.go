@@ -20,9 +20,11 @@ type QuarantineRef struct {
 // QuarantineRefs lists every row that may still need its quarantine repo,
 // so the startup sweep can tell orphans from live data. It covers:
 //
-//   - held pushes that are pending (awaiting review) or approved (approval
-//     moves the state before forwarding, so a failed forward leaves the
-//     repo as the only copy of the objects);
+//   - held pushes that are pending (awaiting review) or approved. An
+//     approved hold has a pending_forwards row too, so that row is what
+//     really protects the repo; listing approved holds as well is a
+//     fail-safe for holds approved before approvals used the outbox, whose
+//     failed forward left the repo as the only copy of the objects;
 //   - every pending_forwards row, pending or dead. Dead rows are kept for
 //     `gateway retry`, and rows with a state this code does not know about
 //     are kept too, since over-keeping only costs disk.

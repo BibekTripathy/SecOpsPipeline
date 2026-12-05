@@ -178,3 +178,52 @@ func TestQuarantineRefsListsOnlyWhatStillNeedsTheRepo(t *testing.T) {
 		}
 	}
 }
+
+func TestEnqueueForwardIgnoresADuplicatePushID(t *testing.T) {
+	db, ctx := testDB(t)
+	f := PendingForward{PushID: "p1", Repo: "acme/api", QuarantinePath: "/q/p1",
+		Refs: []ForwardRef{{Ref: "refs/heads/a", NewRev: "1"}}}
+
+	if created, err := db.EnqueueForward(ctx, f); err != nil || !created {
+		t.Fatalf("first enqueue = (%v, %v), want created", created, err)
+	}
+	f.Refs = []ForwardRef{{Ref: "refs/heads/other", NewRev: "2"}}
+	if created, err := db.EnqueueForward(ctx, f); err != nil || created {
+		t.Fatalf("duplicate enqueue = (%v, %v), want a silent no-op", created, err)
+	}
+	rows, _ := db.ListForwards(ctx, "")
+	if len(rows) != 1 || rows[0].Refs[0].Ref != "refs/heads/a" {
+		t.Errorf("rows = %+v, want the original untouched", rows)
+	}
+	// CreateForward keeps reporting a duplicate as an error.
+	if err := db.CreateForward(ctx, f); err == nil {
+		t.Error("CreateForward of an existing id succeeded")
+	}
+}
+
+func TestQuarantineInUse(t *testing.T) {
+	db, ctx := testDB(t)
+	inUse := func(path string) bool {
+		t.Helper()
+		used, err := db.QuarantineInUse(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return used
+	}
+	if inUse("/q/x") {
+		t.Fatal("unknown path reported in use")
+	}
+	if err := db.CreateForward(ctx, PendingForward{PushID: "f1", Repo: "r", QuarantinePath: "/q/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if !inUse("/q/x") {
+		t.Error("a queued forward does not hold its quarantine")
+	}
+	if err := db.DeleteForward(ctx, "f1"); err != nil {
+		t.Fatal(err)
+	}
+	if inUse("/q/x") {
+		t.Error("path still in use after the forward was deleted")
+	}
+}

@@ -35,6 +35,9 @@ type ForwardStore interface {
 	UpdateForward(ctx context.Context, f store.PendingForward) error
 	RequeueForward(ctx context.Context, pushID string, now time.Time) error
 	DeleteForward(ctx context.Context, pushID string) error
+	// QuarantineInUse reports whether a pending hold or another queued
+	// forward still needs the repository at path.
+	QuarantineInUse(ctx context.Context, path string) (bool, error)
 }
 
 // Result is how one forward attempt ended.
@@ -250,11 +253,27 @@ func (o *Outbox) Attempt(ctx context.Context, row store.PendingForward, tracked 
 // complete cleans up after a push whose every ref has landed. The row goes
 // first: if it cannot be deleted the quarantine repo is kept, and the retry
 // that follows is a harmless no-op push.
+//
+// The quarantine repo is only removed when nothing else needs it. Approved
+// refs of one held push are separate forwards sharing a directory, so the
+// first to land must leave it for a sibling that is still pending or being
+// retried; whoever finishes last removes it. If that cannot be checked the
+// repo is kept: leftover disk is cheap, a missing repo is not.
 func (o *Outbox) complete(ctx context.Context, row store.PendingForward, tracked bool, out ForwardOutcome) ForwardOutcome {
 	out.Result = ResultForwarded
 	if tracked {
 		if err := o.Store.DeleteForward(ctx, row.PushID); err != nil {
 			o.Log.Error("delete forward row; quarantine repo kept", "push", row.PushID, "error", err)
+			return out
+		}
+	}
+	if tracked {
+		used, err := o.Store.QuarantineInUse(ctx, row.QuarantinePath)
+		if err != nil {
+			o.Log.Warn("check quarantine use; repo kept", "push", row.PushID, "error", err)
+			return out
+		}
+		if used {
 			return out
 		}
 	}

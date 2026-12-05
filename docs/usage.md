@@ -213,10 +213,21 @@ gateway review -reject  3adacafc974f035c -as alice -note "rotate the key first"
 > any other front end, since the rule lives in the reviewer itself. Expiry
 > needs no note.
 
-Five properties that matter:
+`-approve` prints `approved <id>; queued for forwarding (state: forwarded)` or
+`(state: pending retry)`. Approval means the push is **queued**; the first
+delivery attempt is made immediately, and if the upstream is unreachable it is
+retried by the running gateway or by `gateway retry` (see
+[operations](operations.md#forward-outbox)). Approving a push that is already
+approved is harmless: it prints `push <id> was already approved; it is
+queued/forwarded`, writes nothing to the audit log and queues nothing. A
+rejected or expired push cannot be approved and gives an error.
+
+Six properties that matter:
 
 - **Approval forwards the exact objects that were scanned**, not a re-push the
-  developer might have changed in between.
+  developer might have changed in between. Delivery goes through the same
+  outbox as a released push, and its outcome is audited as separate
+  `forwarded` / `forward_failed` entries after `approved`.
 - **`-as` is required.** An unattributable approval is worth very little in an
   audit log. The decision is appended to the hash chain under your username,
   with your note and the channel you used (`via: cli`).
@@ -226,7 +237,9 @@ Five properties that matter:
   the push stays pending and nothing is forwarded. Fix the log's storage and
   run the command again.
 - **Resolution is conditional on the push still being pending**, so two
-  reviewers cannot both believe they decided it. The second gets an error.
+  reviewers cannot both believe they decided it. A second approve is the
+  "already approved" no-op above; a second reject (or approve after reject) is
+  an error.
 - **It works after a restart.** The reviewer talks to the database, disk and
   upstream directly, not to the running gateway process.
 
@@ -260,7 +273,7 @@ holds stay pending, `gateway serve` logs an error and the next check retries.
 | `gateway token -revoke <token-id>` | revoke a token |
 | `gateway review -list` | list pushes awaiting review |
 | `gateway review -show <id>` | show one held push in full |
-| `gateway review -approve <id> -as <user> -note <why>` | approve and forward (`-note` required) |
+| `gateway review -approve <id> -as <user> -note <why>` | approve and queue for forwarding (`-note` required; repeating it is a no-op) |
 | `gateway review -reject <id> -as <user> -note <why>` | reject; nothing forwarded (`-note` required) |
 | `gateway review -expire <duration>` | expire pending pushes older than this |
 | `gateway retry [-push <id>] [-all]` | retry released pushes the upstream has not accepted yet |

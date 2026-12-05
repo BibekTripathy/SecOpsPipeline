@@ -196,3 +196,33 @@ func TestResolveHeldPushWithSkipsCallbackWhenAlreadyResolved(t *testing.T) {
 		t.Error("callback ran for a push that was not claimed")
 	}
 }
+
+func TestApproveHeldPushQueuesTheForwardAtomically(t *testing.T) {
+	db, ctx := testDB(t)
+	heldFixture(t, db, ctx, "p1")
+	fwd := PendingForward{PushID: "p1", Repo: "acme/api", QuarantinePath: "/tmp/q/p1",
+		Refs: []ForwardRef{{Ref: "refs/heads/main", NewRev: "bbb"}}}
+
+	// A failing callback (the audit append) rolls back the claim and the row.
+	boom := errors.New("audit down")
+	if err := db.ApproveHeldPush(ctx, "p1", "", "n", fwd, func() error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the callback's error", err)
+	}
+	if got, _ := db.HeldPushByID(ctx, "p1"); got.State != HeldPending {
+		t.Errorf("state = %q, want pending after rollback", got.State)
+	}
+	if _, err := db.ForwardByID(ctx, "p1"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("forward row survived the rollback: %v", err)
+	}
+
+	// On success the state and the row land together.
+	if err := db.ApproveHeldPush(ctx, "p1", "", "n", fwd, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := db.HeldPushByID(ctx, "p1"); got.State != HeldApproved {
+		t.Errorf("state = %q, want approved", got.State)
+	}
+	if _, err := db.ForwardByID(ctx, "p1"); err != nil {
+		t.Errorf("approved hold has no forward row: %v", err)
+	}
+}

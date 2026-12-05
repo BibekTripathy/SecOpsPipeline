@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,10 +68,18 @@ func newReviewEnv(t *testing.T) *reviewEnv {
 	}
 	t.Cleanup(func() { log.Close() })
 
+	cfg := &config.Config{
+		Repos:    map[string]config.Repo{"acme/api": {URL: up}},
+		Upstream: config.UpstreamConfig{ForwardTimeout: time.Minute, ForwardMaxAttempts: 5},
+	}
 	return &reviewEnv{
 		r: &Reviewer{
-			Config: &config.Config{Repos: map[string]config.Repo{"acme/api": {URL: up}}},
-			DB:     db, Audit: log, Pusher: &upstream.Pusher{},
+			Config: cfg,
+			DB:     db, Audit: log,
+			Outbox: &Outbox{
+				Config: cfg, Store: db, Pusher: &upstream.Pusher{}, Audit: log,
+				Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			},
 		},
 		db: db, who: ReviewerIdentity{ID: u.ID, Username: "alice"},
 		hold: hold, upstream: up, auditPath: auditPath,
@@ -133,8 +143,11 @@ func (e *reviewEnv) assertUntouched(t *testing.T) {
 func TestReviewFailsClosedWhenAuditWriteFails(t *testing.T) {
 	ctx := context.Background()
 	cases := map[string]func(e *reviewEnv) error{
-		"approve": func(e *reviewEnv) error { return e.r.Approve(ctx, "p1", e.who, "cli", "ok") },
-		"reject":  func(e *reviewEnv) error { return e.r.Reject(ctx, "p1", e.who, "cli", "no") },
+		"approve": func(e *reviewEnv) error {
+			_, err := e.r.Approve(ctx, "p1", e.who, "cli", "ok")
+			return err
+		},
+		"reject": func(e *reviewEnv) error { return e.r.Reject(ctx, "p1", e.who, "cli", "no") },
 		"expire": func(e *reviewEnv) error {
 			stale, err := e.r.Expire(ctx, time.Hour)
 			if len(stale) != 0 {
@@ -182,7 +195,7 @@ func TestConcurrentApproveHasExactlyOneWinner(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = e.r.Approve(ctx, "p1", e.who, "cli", "ok")
+			_, errs[i] = e.r.Approve(ctx, "p1", e.who, "cli", "ok")
 		}()
 	}
 	close(start)
@@ -210,18 +223,19 @@ func TestConcurrentApproveHasExactlyOneWinner(t *testing.T) {
 
 func TestApproveAuditEntryNamesReviewerNoteAndChannel(t *testing.T) {
 	e := newReviewEnv(t)
-	if err := e.r.Approve(context.Background(), "p1", e.who, "cli", "  accepted risk  "); err != nil {
+	if _, err := e.r.Approve(context.Background(), "p1", e.who, "cli", "  accepted risk  "); err != nil {
 		t.Fatal(err)
 	}
 	if !e.pushedUpstream() {
 		t.Error("approved push was not forwarded")
 	}
+	// The decision, then the outbox's separate delivery entry.
 	got := e.entries(t)
-	if len(got) != 1 {
-		t.Fatalf("%d audit entries, want 1", len(got))
+	if len(got) != 2 || got[1].Verdict != "forwarded" {
+		t.Fatalf("audit entries = %+v, want approved then forwarded", got)
 	}
 	en := got[0]
-	if en.Actor != "alice" {
+	if en.Verdict != "approved" || en.Actor != "alice" {
 		t.Errorf("actor = %q, want the username", en.Actor)
 	}
 	want := []string{"review: approved", "note: accepted risk", "via: cli"}
@@ -250,7 +264,7 @@ func TestApproveAndRejectRequireANote(t *testing.T) {
 	ctx := context.Background()
 	for _, note := range []string{"", "   ", "\t\n"} {
 		e := newReviewEnv(t)
-		err := e.r.Approve(ctx, "p1", e.who, "cli", note)
+		_, err := e.r.Approve(ctx, "p1", e.who, "cli", note)
 		if err == nil || err.Error() != "a note is required: say why this push is approved" {
 			t.Errorf("Approve(%q) error = %v", note, err)
 		}

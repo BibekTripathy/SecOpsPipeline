@@ -146,6 +146,24 @@ func (db *DB) ResolveHeldPush(ctx context.Context, id string, state HeldState, b
 // and the safe direction: nothing was released, and a retry just records
 // a second entry. Callers should log it loudly.
 func (db *DB) ResolveHeldPushWith(ctx context.Context, id string, state HeldState, byUserID, note string, inTx func() error) error {
+	return db.resolveHeld(ctx, id, state, byUserID, note, nil, inTx)
+}
+
+// ApproveHeldPush approves a pending hold and queues its forward in the same
+// transaction as the claim, then runs inTx (the audit entry) before the
+// commit, exactly as ResolveHeldPushWith does.
+//
+// Because the forward row and the "approved" state commit together, an
+// approved hold always has a row in the outbox: a crash cannot leave a push
+// approved but never delivered. If the id is already queued the insert is
+// ignored (see EnqueueForward) and the approval still stands.
+func (db *DB) ApproveHeldPush(ctx context.Context, id, byUserID, note string, fwd PendingForward, inTx func() error) error {
+	return db.resolveHeld(ctx, id, HeldApproved, byUserID, note, &fwd, inTx)
+}
+
+// resolveHeld implements ResolveHeldPushWith; fwd, if set, is queued inside
+// the transaction after the claim succeeds.
+func (db *DB) resolveHeld(ctx context.Context, id string, state HeldState, byUserID, note string, fwd *PendingForward, inTx func() error) error {
 	if state != HeldApproved && state != HeldRejected && state != HeldExpired {
 		return fmt.Errorf("cannot resolve a push to state %q", state)
 	}
@@ -172,6 +190,11 @@ func (db *DB) ResolveHeldPushWith(ctx context.Context, id string, state HeldStat
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
+	}
+	if fwd != nil {
+		if _, err := insertForward(ctx, tx, *fwd); err != nil {
+			return err
+		}
 	}
 	if inTx != nil {
 		if err := inTx(); err != nil {

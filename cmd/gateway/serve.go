@@ -235,7 +235,7 @@ func runServe(args []string) error {
 
 	// Reclaim quarantine repositories from holds nobody reviews.
 	if cfg.HoldExpiry > 0 {
-		go runHoldExpiry(ctx, cfg, db, auditLog, pusher, log)
+		go runHoldExpiry(ctx, cfg, db, auditLog, log)
 	}
 
 	// Deliver released pushes the upstream has not accepted yet, including
@@ -337,7 +337,7 @@ func newDepsScanner(cfg *config.Config, log *slog.Logger) *deps.Scanner {
 // a push is reclaimed reasonably soon after lapsing without the check
 // itself being frequent.
 func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
-	auditLog *audit.Log, pusher *upstream.Pusher, log *slog.Logger) {
+	auditLog *audit.Log, log *slog.Logger) {
 
 	interval := cfg.HoldExpiry / 12
 	if interval < time.Minute {
@@ -347,7 +347,8 @@ func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
 		interval = time.Hour
 	}
 
-	reviewer := &gateway.Reviewer{Config: cfg, DB: db, Audit: auditLog, Pusher: pusher}
+	// Expiry only resolves holds, so no Outbox is needed (it is for Approve).
+	reviewer := &gateway.Reviewer{Config: cfg, DB: db, Audit: auditLog}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 

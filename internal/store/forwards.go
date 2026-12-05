@@ -50,11 +50,39 @@ const forwardTime = "2006-01-02T15:04:05.000000000Z"
 
 func fwdTime(t time.Time) string { return t.UTC().Format(forwardTime) }
 
+// execer is the part of *sql.DB and *sql.Tx that inserting a row needs, so
+// a forward can be queued on its own or inside another transaction.
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // CreateForward queues a push. Zero NextAttemptAt and CreatedAt mean now.
+// It fails if the push id is already queued; EnqueueForward is the
+// idempotent form.
 func (db *DB) CreateForward(ctx context.Context, f PendingForward) error {
+	created, err := insertForward(ctx, db.sql, f)
+	if err != nil {
+		return err
+	}
+	if !created {
+		return fmt.Errorf("queue forward %s: already queued", f.PushID)
+	}
+	return nil
+}
+
+// EnqueueForward queues a push unless its id is already queued, and reports
+// whether it wrote a row. Enqueueing twice is therefore a no-op, which is
+// what lets an approval be repeated without a second delivery.
+func (db *DB) EnqueueForward(ctx context.Context, f PendingForward) (bool, error) {
+	return insertForward(ctx, db.sql, f)
+}
+
+// insertForward writes the row with INSERT OR IGNORE: push_id is the
+// primary key, so a duplicate id changes nothing and reports false.
+func insertForward(ctx context.Context, ex execer, f PendingForward) (bool, error) {
 	refs, err := json.Marshal(f.Refs)
 	if err != nil {
-		return fmt.Errorf("encode refs: %w", err)
+		return false, fmt.Errorf("encode refs: %w", err)
 	}
 	now := time.Now()
 	if f.CreatedAt.IsZero() {
@@ -66,17 +94,36 @@ func (db *DB) CreateForward(ctx context.Context, f PendingForward) error {
 	if f.State == "" {
 		f.State = ForwardPending
 	}
-	_, err = db.sql.ExecContext(ctx,
-		`INSERT INTO pending_forwards
+	res, err := ex.ExecContext(ctx,
+		`INSERT OR IGNORE INTO pending_forwards
 		   (push_id, repo, quarantine_path, actor, refs_json, attempts,
 		    last_error, next_attempt_at, created_at, state)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		f.PushID, f.Repo, f.QuarantinePath, f.Actor, string(refs), f.Attempts,
 		f.LastError, fwdTime(f.NextAttemptAt), fwdTime(f.CreatedAt), string(f.State))
 	if err != nil {
-		return fmt.Errorf("queue forward %s: %w", f.PushID, err)
+		return false, fmt.Errorf("queue forward %s: %w", f.PushID, err)
 	}
-	return nil
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// QuarantineInUse reports whether a pending hold or a queued forward still
+// needs the quarantine repository at path.
+//
+// Several refs of one held push are separate holds (and, once approved,
+// separate forwards) that share one directory, so whoever finishes with it
+// first must not delete it from under the others.
+func (db *DB) QuarantineInUse(ctx context.Context, path string) (bool, error) {
+	var used bool
+	err := db.sql.QueryRowContext(ctx,
+		`SELECT EXISTS(SELECT 1 FROM held_pushes WHERE quarantine_path = ? AND state = ?)
+		     OR EXISTS(SELECT 1 FROM pending_forwards WHERE quarantine_path = ?)`,
+		path, string(HeldPending), path).Scan(&used)
+	if err != nil {
+		return false, fmt.Errorf("check quarantine use: %w", err)
+	}
+	return used, nil
 }
 
 // ForwardByID returns one queued push.

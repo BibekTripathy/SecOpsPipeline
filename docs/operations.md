@@ -174,6 +174,13 @@ until `forward_max_attempts`. Each attempt writes an audit entry
 (`forwarded`, or `forward_failed` with the attempt number and error). Pushes
 to the same ref are delivered oldest first.
 
+**Approved held pushes use the outbox too.** Approving a hold (CLI or
+dashboard) queues it here and tries once at once, so a failed first attempt
+shows up as `forward_failed` after the `approved` audit entry, with the hold
+left `approved` and a pending row. The retrier and `gateway retry` deliver it,
+and the quarantine repo is removed only then. If an approved push seems stuck,
+look for its id in `gateway retry` output or `secops_forward_pending`.
+
 **Dead rows.** A push is marked dead, with a `forward_abandoned` audit entry
 saying why, when:
 
@@ -238,7 +245,7 @@ database `COMMIT` that fails after the entry was written: the log then says
 decided while the hold is still pending. That is logged as an error; the safe
 direction, since nothing was released, and the reviewer can decide again.
 
-After a release, forwarding adds one entry per ref: verdict `forwarded` when
+After a release or an approval, forwarding adds one entry per ref: verdict `forwarded` when
 the ref landed upstream, or `forward_failed` with the attempt number and the
 error in `reasons`.
 

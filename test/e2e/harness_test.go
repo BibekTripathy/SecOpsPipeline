@@ -311,6 +311,13 @@ func (h *harness) reviewer(t *testing.T) *gateway.Reviewer {
 		Config: h.cfg,
 		DB:     h.db,
 		Audit:  auditLog,
-		Pusher: &upstream.Pusher{},
+		// Approvals go through the outbox, as in the CLI.
+		Outbox: &gateway.Outbox{
+			Config: h.cfg,
+			Store:  h.db,
+			Pusher: &upstream.Pusher{},
+			Audit:  auditLog,
+			Log:    testLogger(t),
+		},
 	}
 }

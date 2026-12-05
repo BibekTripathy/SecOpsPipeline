@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -48,9 +49,18 @@ func runReview(args []string) error {
 		Config: cfg,
 		DB:     db,
 		Audit:  auditLog,
-		Pusher: &upstream.Pusher{
-			SSHKeyPath:     cfg.Upstream.SSHKeyPath,
-			KnownHostsPath: cfg.Upstream.KnownHostsPath,
+		// Approvals are delivered through the same outbox as released
+		// pushes, so a failed forward is retried by `gateway retry` or the
+		// running gateway.
+		Outbox: &gateway.Outbox{
+			Config: cfg,
+			Store:  db,
+			Pusher: &upstream.Pusher{
+				SSHKeyPath:     cfg.Upstream.SSHKeyPath,
+				KnownHostsPath: cfg.Upstream.KnownHostsPath,
+			},
+			Audit: auditLog,
+			Log:   newLogger(cfg.Log.Level, cfg.Log.Format),
 		},
 	}
 
@@ -64,10 +74,16 @@ func runReview(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := r.Approve(ctx, *approve, rev, "cli", *note); err != nil {
+		res, err := r.Approve(ctx, *approve, rev, "cli", *note)
+		if errors.Is(err, gateway.ErrAlreadyApproved) {
+			// Approving twice is harmless: report it, do not fail.
+			fmt.Println(err)
+			return nil
+		}
+		if err != nil {
 			return err
 		}
-		fmt.Printf("approved %s and forwarded it upstream\n", *approve)
+		fmt.Println(approvedMessage(res))
 		return nil
 	case *reject != "":
 		rev, err := gateway.ResolveReviewer(ctx, db, *as)
@@ -89,6 +105,23 @@ func runReview(args []string) error {
 	}
 
 	return fmt.Errorf("nothing to do: pass -list, -show, -approve, -reject or -expire")
+}
+
+// approvedMessage says the push is queued, and whether the first delivery
+// attempt already landed it. Approval never means "forwarded" by itself.
+func approvedMessage(res gateway.ApproveResult) string {
+	state := "pending retry"
+	switch {
+	case res.Forwarded():
+		state = "forwarded"
+	case res.Attempted && res.Forward.Result == gateway.ResultAbandoned:
+		state = "needs an operator: gateway retry -all"
+	}
+	msg := fmt.Sprintf("approved %s; queued for forwarding (state: %s)", res.PushID, state)
+	if res.Attempted && !res.Forwarded() && res.Forward.Detail != "" {
+		msg += "\n  first attempt: " + res.Forward.Detail
+	}
+	return msg
 }
 
 func listHeld(ctx context.Context, r *gateway.Reviewer) error {

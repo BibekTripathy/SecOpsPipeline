@@ -12,7 +12,6 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/upstream"
 )
 
 // Reviewer resolves pushes parked by a hold verdict.
@@ -24,8 +23,10 @@ import (
 type Reviewer struct {
 	Config *config.Config
 	DB     *store.DB
-	Pusher *upstream.Pusher
 	Audit  *audit.Log
+	// Outbox delivers approved pushes. It must share the Reviewer's database
+	// (Outbox.Store) so the approval and its queue row commit together.
+	Outbox *Outbox
 }
 
 // Pending lists pushes awaiting a decision.
@@ -38,47 +39,147 @@ func (r *Reviewer) Get(ctx context.Context, id string) (store.HeldPush, error) {
 	return r.DB.HeldPushByID(ctx, id)
 }
 
-// Approve forwards a held push upstream and marks it approved.
+// ErrAlreadyApproved is returned (wrapped in an AlreadyApprovedError) by
+// Approve for a hold that was already approved. Approving again is a no-op:
+// nothing is audited and nothing is queued twice. Callers that want
+// idempotent behaviour treat it as success.
+var ErrAlreadyApproved = errors.New("already approved")
+
+// ErrHoldConflict is returned by Approve for a hold that was rejected or
+// expired, so it can no longer be approved.
+var ErrHoldConflict = errors.New("hold already resolved")
+
+// AlreadyApprovedError says which push was approved before.
+type AlreadyApprovedError struct{ ID string }
+
+func (e *AlreadyApprovedError) Error() string {
+	return fmt.Sprintf("push %s was already approved; it is queued/forwarded", e.ID)
+}
+
+// Is makes errors.Is(err, ErrAlreadyApproved) match.
+func (e *AlreadyApprovedError) Is(target error) bool { return target == ErrAlreadyApproved }
+
+// ApproveResult says where an approved push stands. The push is always
+// queued by the time Approve returns; it is not necessarily forwarded.
+type ApproveResult struct {
+	PushID string
+	// Attempted is false when the first delivery attempt could not be made
+	// (for example the queue row could not be read back); the retrier will
+	// pick the push up.
+	Attempted bool
+	// Forward is the outcome of that first attempt.
+	Forward ForwardOutcome
+}
+
+// Forwarded reports whether the first attempt already delivered the push.
+func (a ApproveResult) Forwarded() bool { return a.Attempted && a.Forward.Result == ResultForwarded }
+
+// Approve releases a held push: it records the decision, queues the push in
+// the forward outbox and makes the first delivery attempt.
 //
-// The decision is claimed and audited as one unit (see decide): if the
-// audit entry cannot be written the push stays pending and nothing is
-// forwarded. Only after the commit is the push forwarded. If forwarding
-// then fails the push is left approved with the failure reported, rather
-// than rolled back to pending: a retry is safe, but a second reviewer
-// picking up a push that may already be halfway upstream is not.
+// The claim, the outbox row and the audit entry are one transaction (see
+// decide): if the audit entry cannot be written the push stays pending, no
+// row exists and nothing is forwarded; and an approved hold always has its
+// outbox row, so a crash right after the commit cannot strand it.
+//
+// Delivery then goes through the same Outbox.Attempt as a released push, on
+// a context detached from the caller's (plus the forward timeout): an HTTP
+// client that disconnects must not cancel the push of a decision that is
+// already committed. Outcomes are audited by the outbox as separate
+// forwarded / forward_failed entries, and a failure is retried by the
+// background retrier and `gateway retry`, which also reclaim the quarantine
+// repo once the push lands. So a nil error means "approved and queued", not
+// "forwarded": see ApproveResult.
+//
+// Approving an approved hold returns ErrAlreadyApproved without writing
+// anything; a rejected or expired one returns ErrHoldConflict.
 //
 // A note is required: both the CLI and the dashboard come through here, so
 // the rule cannot be bypassed by one front end.
-func (r *Reviewer) Approve(ctx context.Context, id string, who ReviewerIdentity, via, note string) error {
+func (r *Reviewer) Approve(ctx context.Context, id string, who ReviewerIdentity, via, note string) (ApproveResult, error) {
+	res := ApproveResult{PushID: id}
 	note, err := requireNote(who, note, "approved")
 	if err != nil {
-		return err
+		return res, err
+	}
+	if r.Outbox == nil {
+		return res, errors.New("no forward outbox configured; approval would not be delivered")
 	}
 	h, err := r.DB.HeldPushByID(ctx, id)
 	if err != nil {
-		return err
+		return res, err
 	}
-	if h.State != store.HeldPending {
-		return fmt.Errorf("push %s is already %s", id, h.State)
+	if err := approvable(h); err != nil {
+		return res, err
 	}
 
-	url := r.upstreamURL(h.Repo)
-	if url == "" {
-		return fmt.Errorf("repo %q has no upstream configured", h.Repo)
+	if r.upstreamURL(h.Repo) == "" {
+		return res, fmt.Errorf("repo %q has no upstream configured", h.Repo)
 	}
 	if _, err := os.Stat(h.QuarantinePath); err != nil {
-		return fmt.Errorf("quarantine for %s is gone, so the scanned objects cannot be forwarded: %w", id, err)
+		return res, fmt.Errorf("quarantine for %s is gone, so the scanned objects cannot be forwarded: %w", id, err)
 	}
 
-	if err := r.decide(ctx, h, store.HeldApproved, who.ID, who.Username, via, note); err != nil {
-		return err
+	// One row per hold, keyed by the hold's id (id, id-1, ...): the refs of a
+	// multi-ref push are approved one at a time and share a quarantine
+	// directory, which the outbox keeps until the last of them is done.
+	row := store.PendingForward{
+		PushID:         h.ID,
+		Repo:           h.Repo,
+		QuarantinePath: h.QuarantinePath,
+		Actor:          h.ActorUsername,
+		Refs:           []store.ForwardRef{{Ref: h.Ref, OldRev: h.OldRev, NewRev: h.NewRev}},
+		State:          store.ForwardPending,
+		CreatedAt:      time.Now(),
 	}
-	if err := r.Pusher.Push(ctx, h.QuarantinePath, url, h.Ref, h.NewRev); err != nil {
-		return fmt.Errorf("push %s was approved but could not be forwarded: %w", id, err)
+	row.NextAttemptAt = row.CreatedAt
+
+	if err := r.decide(ctx, h, store.HeldApproved, who.ID, who.Username, via, note, &row); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			// Lost a race with another reviewer: report what they did.
+			if cur, gerr := r.DB.HeldPushByID(ctx, id); gerr == nil {
+				if aerr := approvable(cur); aerr != nil {
+					return res, aerr
+				}
+			}
+		}
+		return res, err
 	}
 
-	r.cleanup(ctx, h)
-	return nil
+	queued, err := r.DB.ForwardByID(ctx, h.ID)
+	if err != nil {
+		r.log().Error("approved push is queued but could not be read back; the retrier will deliver it",
+			"push", h.ID, "error", err)
+		return res, nil
+	}
+	res.Attempted = true
+	res.Forward = r.Outbox.Attempt(context.WithoutCancel(ctx), queued, true)
+	if res.Forward.Result != ResultForwarded {
+		r.log().Warn("approved push not delivered yet; it stays queued",
+			"push", h.ID, "result", res.Forward.Result, "detail", res.Forward.Detail)
+	}
+	return res, nil
+}
+
+// approvable classifies a hold: nil if it can still be approved,
+// ErrAlreadyApproved if it was approved (queued or already forwarded), and
+// ErrHoldConflict if it was rejected or expired.
+func approvable(h store.HeldPush) error {
+	switch h.State {
+	case store.HeldPending:
+		return nil
+	case store.HeldApproved:
+		return &AlreadyApprovedError{ID: h.ID}
+	default:
+		return fmt.Errorf("push %s is already %s: %w", h.ID, h.State, ErrHoldConflict)
+	}
+}
+
+func (r *Reviewer) log() *slog.Logger {
+	if r.Outbox != nil && r.Outbox.Log != nil {
+		return r.Outbox.Log
+	}
+	return slog.Default()
 }
 
 // Reject discards a held push. Nothing is forwarded. A note is required,
@@ -92,7 +193,7 @@ func (r *Reviewer) Reject(ctx context.Context, id string, who ReviewerIdentity, 
 	if err != nil {
 		return err
 	}
-	if err := r.decide(ctx, h, store.HeldRejected, who.ID, who.Username, via, note); err != nil {
+	if err := r.decide(ctx, h, store.HeldRejected, who.ID, who.Username, via, note, nil); err != nil {
 		return err
 	}
 	r.cleanup(ctx, h)
@@ -113,7 +214,7 @@ func (r *Reviewer) Expire(ctx context.Context, age time.Duration) ([]store.HeldP
 	}
 	var done []store.HeldPush
 	for _, h := range stale {
-		err := r.decide(ctx, h, store.HeldExpired, "", "system", "", "expired without review")
+		err := r.decide(ctx, h, store.HeldExpired, "", "system", "", "expired without review", nil)
 		if errors.Is(err, store.ErrNotFound) {
 			continue // someone resolved it since we listed it
 		}
@@ -149,10 +250,17 @@ func requireNote(who ReviewerIdentity, note, verb string) (string, error) {
 // Remaining edge: if the COMMIT itself fails after the append, the log says
 // decided but the row is still pending. It is logged loudly; see
 // store.ResolveHeldPushWith.
-func (r *Reviewer) decide(ctx context.Context, h store.HeldPush, state store.HeldState, byUserID, actor, via, note string) error {
-	err := r.DB.ResolveHeldPushWith(ctx, h.ID, state, byUserID, note, func() error {
-		return r.record(h, string(state), actor, via, note)
-	})
+//
+// With fwd set (approvals) the outbox row is inserted in the same
+// transaction, between the claim and the audit append.
+func (r *Reviewer) decide(ctx context.Context, h store.HeldPush, state store.HeldState, byUserID, actor, via, note string, fwd *store.PendingForward) error {
+	record := func() error { return r.record(h, string(state), actor, via, note) }
+	var err error
+	if fwd != nil {
+		err = r.DB.ApproveHeldPush(ctx, h.ID, byUserID, note, *fwd, record)
+	} else {
+		err = r.DB.ResolveHeldPushWith(ctx, h.ID, state, byUserID, note, record)
+	}
 	switch {
 	case err == nil:
 		return nil
@@ -168,19 +276,16 @@ func (r *Reviewer) decide(ctx context.Context, h store.HeldPush, state store.Hel
 	}
 }
 
-// cleanup removes a quarantine repository once no pending push needs it.
+// cleanup removes a quarantine repository once nothing needs it.
 //
 // Several refs of one push share a directory, so it is only safe to
-// remove when nothing else still points at it.
+// remove when no other pending hold and no queued forward (an approved
+// sibling still being delivered) points at it. If that cannot be checked
+// the repo is kept.
 func (r *Reviewer) cleanup(ctx context.Context, h store.HeldPush) {
-	pending, err := r.DB.ListHeldPushes(ctx, store.HeldPending)
-	if err != nil {
+	used, err := r.DB.QuarantineInUse(ctx, h.QuarantinePath)
+	if err != nil || used {
 		return
-	}
-	for _, other := range pending {
-		if other.QuarantinePath == h.QuarantinePath {
-			return
-		}
 	}
 	os.RemoveAll(h.QuarantinePath)
 }
