@@ -7,6 +7,13 @@ Reproduce with `make bench`. Numbers below: AMD Ryzen 7 7435HS (16
 threads), Go 1.27, linux/amd64, `scan.workers: 4`, secrets + signature
 scanners, verification disabled.
 
+Re-checked for v0.2.0 rather than re-measured. On a 4-core cloud VM, v0.2.0
+and the commit these numbers come from were benchmarked alternately, nine
+runs each. Whole-push scan times were within noise: 200 files 10% faster,
+500 files 1% slower. Secrets `ScanContent` was about 5% slower, 58 against
+61 MB/s, from the bookkeeping that credential verification needs. Its
+ranges overlapped too.
+
 ## What a push costs
 
 `BenchmarkScan` measures the stage the gateway adds: describing the push
