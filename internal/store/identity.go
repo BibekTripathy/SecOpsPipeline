@@ -67,13 +67,36 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 	if _, err := auth.ParseSecret(secret); err != nil {
 		return auth.Identity{}, ErrNotFound
 	}
+	id, err := db.lookupIdentity(ctx, "t.digest", auth.Digest(secret))
+	if err != nil {
+		return auth.Identity{}, err
+	}
+	db.touchToken(ctx, id.TokenID)
+	return id, nil
+}
 
+// ErrUserDisabled is returned for a token whose owner has been disabled.
+var ErrUserDisabled = errors.New("user is disabled")
+
+// TokenIdentity re-resolves a token by its id and applies the same validity
+// rules as Authenticate (unknown, revoked, expired, owner disabled). Long-lived
+// sessions such as the dashboard's use it to notice revocation on the very
+// next request, without ever holding on to the secret. Unlike Authenticate it
+// does not record last use, so it is cheap enough to call per request.
+func (db *DB) TokenIdentity(ctx context.Context, tokenID string) (auth.Identity, error) {
+	return db.lookupIdentity(ctx, "t.id", tokenID)
+}
+
+// lookupIdentity loads a token and its user by one column of the tokens
+// table (a fixed identifier chosen by the callers above, never user input)
+// and checks that both are usable.
+func (db *DB) lookupIdentity(ctx context.Context, column, value string) (auth.Identity, error) {
 	row := db.sql.QueryRowContext(ctx,
 		`SELECT t.id, t.user_id, t.name, t.digest, t.scopes, t.repos, t.created_at,
 		        t.expires_at, t.revoked_at, t.last_used,
 		        u.id, u.username, u.email, u.password_hash, u.subject, u.disabled, u.created_at
 		 FROM tokens t JOIN users u ON u.id = t.user_id
-		 WHERE t.digest = ?`, auth.Digest(secret))
+		 WHERE `+column+` = ?`, value)
 
 	var (
 		t                      auth.Token
@@ -113,13 +136,12 @@ func (db *DB) Authenticate(ctx context.Context, secret string) (auth.Identity, e
 	}
 	u.Disabled = uDisabled != 0
 	if u.Disabled {
-		return auth.Identity{}, fmt.Errorf("user %q is disabled", u.Username)
+		return auth.Identity{}, fmt.Errorf("%w: %q", ErrUserDisabled, u.Username)
 	}
 	if u.CreatedAt, err = time.Parse(time.RFC3339Nano, uCreated); err != nil {
 		return auth.Identity{}, fmt.Errorf("parse user created_at: %w", err)
 	}
 
-	db.touchToken(ctx, t.ID)
 	return auth.Identity{User: u, TokenID: t.ID, Scopes: t.Scopes, Repos: t.Repos}, nil
 }
 

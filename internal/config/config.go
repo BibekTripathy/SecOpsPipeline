@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -38,6 +39,27 @@ type Config struct {
 	Limits   LimitsConfig    `yaml:"limits"`
 	Log      LogConfig       `yaml:"log"`
 	Audit    AuditConfig     `yaml:"audit"`
+
+	Dashboard DashboardConfig `yaml:"dashboard"`
+}
+
+// DashboardConfig controls the reviewer web dashboard, served from the admin
+// listener (never the git listener).
+type DashboardConfig struct {
+	// Enabled turns the dashboard on. It is still only mounted when the admin
+	// listener is bound to loopback or AllowRemote is set.
+	Enabled bool `yaml:"enabled"`
+	// AllowRemote permits mounting on a non-loopback admin_listen. Off by
+	// default: the dashboard accepts personal access tokens, so reaching it
+	// over a network should be a deliberate choice, behind TLS.
+	AllowRemote bool `yaml:"allow_remote"`
+	// SessionTTL is how long a dashboard login lasts.
+	SessionTTL time.Duration `yaml:"session_ttl"`
+	// Origin is the public origin (scheme://host[:port]) browsers use to reach
+	// the dashboard. Set it when a TLS-terminating reverse proxy sits in front,
+	// so the same-origin check compares against what the browser sends rather
+	// than the proxy's internal address. Empty means "the request's own".
+	Origin string `yaml:"origin"`
 }
 
 // AuditConfig tunes the audit log.
@@ -163,6 +185,10 @@ func Default() *Config {
 		Repos: map[string]Repo{},
 		Log:   LogConfig{Level: "info", Format: "text"},
 		Audit: AuditConfig{AnchorInterval: 5 * time.Minute},
+		Dashboard: DashboardConfig{
+			Enabled:    true,
+			SessionTTL: 8 * time.Hour,
+		},
 	}
 }
 
@@ -233,6 +259,12 @@ func (c *Config) Validate() error {
 	if c.AdminListen != "" && c.AdminListen == c.Listen {
 		return fmt.Errorf("admin_listen must differ from listen, or /metrics is exposed to anyone who can push")
 	}
+	if c.Dashboard.SessionTTL <= 0 {
+		return fmt.Errorf("dashboard.session_ttl must be positive")
+	}
+	if err := validateOrigin(c.Dashboard.Origin); err != nil {
+		return fmt.Errorf("dashboard.origin: %w", err)
+	}
 	names := make([]string, 0, len(c.Repos))
 	for name := range c.Repos {
 		names = append(names, name)
@@ -284,3 +316,22 @@ func (c *Config) SocketPath() string    { return filepath.Join(c.DataDir, "hook.
 
 // AdvisoryCacheDir holds fetched vulnerability records.
 func (c *Config) AdvisoryCacheDir() string { return filepath.Join(c.DataDir, "advisories") }
+
+// validateOrigin accepts "" or an absolute http(s) origin with no path, query,
+// fragment or credentials: exactly what a browser sends in an Origin header.
+func validateOrigin(o string) error {
+	if o == "" {
+		return nil
+	}
+	u, err := url.Parse(o)
+	if err != nil {
+		return fmt.Errorf("%q is not a valid URL", o)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("%q must be an absolute http(s) origin such as https://gateway.example.com", o)
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		return fmt.Errorf("%q must be only scheme://host[:port], with no path, query or credentials", o)
+	}
+	return nil
+}

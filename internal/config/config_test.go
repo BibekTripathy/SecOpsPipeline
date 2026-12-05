@@ -142,3 +142,44 @@ func TestValidateRejectsGitSuffixRepoKey(t *testing.T) {
 		t.Errorf("error = %v, want .git suffix rejection", err)
 	}
 }
+
+func TestDashboardDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if !cfg.Dashboard.Enabled || cfg.Dashboard.AllowRemote ||
+		cfg.Dashboard.SessionTTL != 8*time.Hour || cfg.Dashboard.Origin != "" {
+		t.Errorf("unexpected dashboard defaults: %+v", cfg.Dashboard)
+	}
+
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{"defaults ok", func(*Config) {}, ""},
+		{"https origin ok", func(c *Config) { c.Dashboard.Origin = "https://gw.example.com:8443" }, ""},
+		{"http origin ok", func(c *Config) { c.Dashboard.Origin = "http://localhost:9090" }, ""},
+		{"zero ttl", func(c *Config) { c.Dashboard.SessionTTL = 0 }, "session_ttl"},
+		{"negative ttl", func(c *Config) { c.Dashboard.SessionTTL = -time.Hour }, "session_ttl"},
+		{"origin without scheme", func(c *Config) { c.Dashboard.Origin = "gw.example.com" }, "dashboard.origin"},
+		{"origin ftp", func(c *Config) { c.Dashboard.Origin = "ftp://gw.example.com" }, "dashboard.origin"},
+		{"origin with path", func(c *Config) { c.Dashboard.Origin = "https://gw.example.com/dashboard" }, "dashboard.origin"},
+		{"origin with trailing slash", func(c *Config) { c.Dashboard.Origin = "https://gw.example.com/" }, "dashboard.origin"},
+		{"origin with userinfo", func(c *Config) { c.Dashboard.Origin = "https://u:p@gw.example.com" }, "dashboard.origin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Default()
+			tt.mutate(c)
+			err := c.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Validate = %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}

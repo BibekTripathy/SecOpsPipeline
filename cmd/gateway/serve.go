@@ -202,11 +202,16 @@ func runServe(args []string) error {
 	// something to hand to everyone holding a push token.
 	var adminSrv *http.Server
 	if cfg.AdminListen != "" {
+		adminMux := githttp.AdminMux(reg.Handler(), func() error {
+			return db.SQL().PingContext(ctx)
+		}, gateway.Version)
+		// Only ever on the admin mux, never the git listener below.
+		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, log); err != nil {
+			return err
+		}
 		adminSrv = &http.Server{
-			Addr: cfg.AdminListen,
-			Handler: githttp.AdminMux(reg.Handler(), func() error {
-				return db.SQL().PingContext(ctx)
-			}, gateway.Version),
+			Addr:              cfg.AdminListen,
+			Handler:           adminMux,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {

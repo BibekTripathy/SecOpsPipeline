@@ -17,6 +17,16 @@ baseline_file: ""
 # not be readable by everyone who holds a push token. Empty disables it.
 admin_listen: 127.0.0.1:9090
 
+# Reviewer web dashboard, served from the admin listener at /dashboard/.
+# It is only mounted when admin_listen is a loopback address, unless
+# allow_remote is true. Put TLS in front before enabling allow_remote, and
+# set origin to the public URL browsers use.
+# dashboard:
+#   enabled: true
+#   allow_remote: false
+#   session_ttl: 8h
+#   origin: ""            # e.g. https://gateway.example.com
+
 # Reclaim quarantine repositories from held pushes nobody reviews.
 hold_expiry: 168h
 

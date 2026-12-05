@@ -47,6 +47,15 @@ func AdminMux(metricsHandler http.Handler, ready func() error, version string) *
 	return mux
 }
 
+// MountDashboard attaches the reviewer dashboard (SPA under /dashboard/, JSON
+// API under /api/) to an admin mux. It is deliberately a function on the admin
+// side only: the git listener's handler has no such hook, so the dashboard
+// cannot end up on the address developers push to.
+func MountDashboard(mux *http.ServeMux, dashboard http.Handler) {
+	mux.Handle("/dashboard/", dashboard)
+	mux.Handle("/api/", dashboard)
+}
+
 func writeJSON(w http.ResponseWriter, code int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)

@@ -236,3 +236,26 @@ func TestMigrationAddsReposToExistingTokens(t *testing.T) {
 		db.Close()
 	}
 }
+
+func TestTokenIdentityTracksRevocationWithoutTouching(t *testing.T) {
+	db, ctx := testDB(t)
+	_, secret := userWithToken(t, db, ctx, auth.ScopeReview)
+	id, err := db.Authenticate(ctx, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := db.TokenIdentity(ctx, id.TokenID)
+	if err != nil || got.TokenID != id.TokenID || !got.HasScope(auth.ScopeReview) {
+		t.Fatalf("TokenIdentity = %+v, %v", got, err)
+	}
+	if _, err := db.TokenIdentity(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("unknown id error = %v, want ErrNotFound", err)
+	}
+	if err := db.RevokeToken(ctx, id.TokenID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.TokenIdentity(ctx, id.TokenID); !errors.Is(err, auth.ErrTokenRevoked) {
+		t.Errorf("revoked error = %v, want ErrTokenRevoked", err)
+	}
+}

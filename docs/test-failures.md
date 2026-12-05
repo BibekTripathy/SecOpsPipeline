@@ -185,3 +185,21 @@
   explicit `@source` paths. Verified byte-identical output from a fresh
   worktree and with stray class names on disk.
 
+## TestProtectedRouteAuthorisation (internal/dashboard/dashboard_test.go), first run
+
+- Error: `identity = {User:rita UserID: TokenID: CanAccess:true}` (user and
+  token ids empty).
+- Suspected cause: a bug in the test, not the code. The struct the test
+  decoded the response into had no JSON tags, so `user_id` and `token_id`
+  were never filled.
+- Fix: added the JSON tags to the test struct. No assertion changed.
+
+## TestSecurityHeadersEverywhere (internal/dashboard/dashboard_test.go), first run
+
+- Error: the `/dashboard` redirect case got `status 307, want 301`.
+- Suspected cause: a wrong expectation in the test. Go 1.27's ServeMux
+  redirects a subtree path without its trailing slash with 307, not the 301
+  the test assumed.
+- Fix: the expected status is 307. The security-header assertions on that
+  redirect, which are what the test is for, are unchanged.
+

@@ -11,6 +11,14 @@
 listen: 0.0.0.0:8080
 admin_listen: 0.0.0.0:9090
 
+# Reviewer dashboard. It stays OFF with the non-loopback admin_listen above;
+# to serve it, uncomment this and publish port 9090 only behind TLS.
+# dashboard:
+#   enabled: true
+#   allow_remote: true
+#   session_ttl: 8h
+#   origin: ""            # e.g. https://gateway.example.com
+
 data_dir: /data
 
 policy_file: /etc/gateway/policy.yaml
