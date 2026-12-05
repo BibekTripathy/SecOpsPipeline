@@ -240,3 +240,30 @@
   store and the audit log, bypassing Reviewer, with a comment saying why.
   Every assertion is unchanged: both GETs are still withheld with 500, and the
   log carries the rule id but not the key.
+
+## TestDashboardNeverServesRawSecrets/planted_secrets (test/e2e/dashboard_redaction_test.go), first run
+
+- Error: rejecting with the note `password: <pw>` returned 200, but the test
+  expected the note check to refuse it with 400.
+- Suspected cause: a wrong expectation in the new test. The
+  generic-assigned-secret rule requires the value in quotes, by design to
+  keep false positives down, so an unquoted `password: value` is not a
+  detection anywhere: not in a note, not in a pushed file.
+- Fix: the test uses the quoted form `password: "<pw>"`, which the rule
+  detects, and gets 400. No rule changed. The unquoted form is a known
+  detection gap of that rule, not of the note check.
+
+## TestRefAndAuthorSecretsNeverRecorded (test/e2e/dashboard_metadata_secrets_test.go), first run
+
+- Error: `LEAK: aws-key-in-terraform: full secret found in audit log file`
+  (branch `release/<AWS key>`, held) and `LEAK: github-token-ghs: full secret
+  found in audit log file` (branch `hotfix/<ghs token>`, clean files).
+- Suspected cause: a real bug, not the test. Ref names and commit author
+  identities are never scanned. The gateway writes the raw ref into the audit
+  entry, and a push whose files are clean is released, so a secret-named
+  branch reaches upstream. The dashboard's response guard kept the value out
+  of the browser, but by withholding whole responses: one such branch blanked
+  the holds list and every audit page holding the entry.
+- Fix: see the commits that scan ref names and author identities, mask them
+  wherever they are recorded or shown, and withhold only the offending item
+  in list responses. The test lands with the fix.
