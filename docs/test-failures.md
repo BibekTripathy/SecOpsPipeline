@@ -485,3 +485,22 @@ was changed.
   assertions (both client_ips, peer, no presented token in the logs) are
   unchanged and the check that the old key is gone still runs. Nothing
   weakened: the test was newly written and had a too-broad substring.
+
+## TestGlobalCap/success_returns_token (internal/authlimit/limiter_test.go), first run and review
+
+- Error (first run): `limiter_test.go:259: allowed 3, want capacity 6`.
+- Suspected cause: a bug in the newly written test, not the limiter. It spent
+  6 tokens, refunded only 3 and expected a full bucket.
+- First fix (wrong): the test refunded the charged attempt, called Succeeded
+  five more times and expected 6 allowed. Review showed the arithmetic still
+  ends at exactly 6 without any capacity cap (0 -> 1 after the first refund,
+  -> 0 after Attempt("x"), then 1 + 5 = 6), so it passed whether or not
+  Succeeded caps at capacity and did not test the cap. The comment and an
+  earlier version of this entry claiming "11 would be allowed" were wrong.
+- Final tests: "success returns token" spends all 6 tokens, refunds one
+  charged key, and asserts exactly one further attempt is allowed and the
+  next is refused with Scope "global". "refund capped at capacity" starts
+  from a full bucket on a fixed clock, calls Succeeded 5 times on never-seen
+  keys and asserts exactly 6 attempts are allowed. With the math.Min removed
+  from Succeeded the second one fails (11 allowed); it was restored.
+  The limiter code was never changed for this and no assertion was weakened.
