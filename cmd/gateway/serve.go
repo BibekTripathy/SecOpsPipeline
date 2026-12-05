@@ -195,12 +195,23 @@ func runServe(args []string) error {
 		}
 	}()
 
+	gitSrv := &githttp.Server{
+		Auth:         db,
+		Pushes:       g,
+		Log:          log,
+		Repos:        func(name string) bool { _, ok := cfg.Repos[name]; return ok },
+		MaxBodyBytes: cfg.Scan.MaxPushBytes,
+
+		MaxConcurrentPushes: cfg.Limits.MaxConcurrentPushes,
+		PushesPerMinute:     cfg.Limits.PushesPerMinute,
+		PushBurst:           cfg.Limits.PushBurst,
+	}
 	// Operational endpoints live on their own listener: /metrics
 	// describes the organisation's security posture and is not
 	// something to hand to everyone holding a push token.
-	var adminSrv *http.Server
+	var adminMux *http.ServeMux
 	if cfg.AdminListen != "" {
-		adminMux := githttp.AdminMux(reg.Handler(), func() error {
+		adminMux = githttp.AdminMux(reg.Handler(), func() error {
 			return db.SQL().PingContext(ctx)
 		}, gateway.Version)
 		// Only ever on the admin mux, never the git listener below.
@@ -219,9 +230,23 @@ func runServe(args []string) error {
 		if err := mountDashboard(adminMux, cfg.AdminListen, cfg.Dashboard, db, data, log); err != nil {
 			return err
 		}
+	}
+
+	// One resolver wraps both listeners (git and admin/dashboard), so every
+	// client address in a log line comes from the same place.
+	var adminIn http.Handler
+	if adminMux != nil {
+		adminIn = adminMux
+	}
+	gitHandler, adminHandler, err := clientIPHandlers(cfg, gitSrv, adminIn)
+	if err != nil {
+		return err
+	}
+	var adminSrv *http.Server
+	if adminHandler != nil {
 		adminSrv = &http.Server{
 			Addr:              cfg.AdminListen,
-			Handler:           adminMux,
+			Handler:           adminHandler,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {
@@ -262,18 +287,8 @@ func runServe(args []string) error {
 	}()
 
 	httpSrv := &http.Server{
-		Addr: cfg.Listen,
-		Handler: &githttp.Server{
-			Auth:         db,
-			Pushes:       g,
-			Log:          log,
-			Repos:        func(name string) bool { _, ok := cfg.Repos[name]; return ok },
-			MaxBodyBytes: cfg.Scan.MaxPushBytes,
-
-			MaxConcurrentPushes: cfg.Limits.MaxConcurrentPushes,
-			PushesPerMinute:     cfg.Limits.PushesPerMinute,
-			PushBurst:           cfg.Limits.PushBurst,
-		},
+		Addr:    cfg.Listen,
+		Handler: gitHandler,
 		// No write timeout: a large push legitimately takes a long time, and
 		// the scan timeout already bounds the part we control.
 		ReadHeaderTimeout: 30 * time.Second,

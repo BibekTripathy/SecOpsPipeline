@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
@@ -91,9 +92,9 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 // is no session yet) but still requires a same-origin Origin and a JSON body,
 // which keeps a cross-site form from logging a victim in as the attacker.
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
-	remote := r.RemoteAddr
+	client := clientip.From(r).LogAttrs()
 	if !s.sameOrigin(r) {
-		s.log.Warn("dashboard login refused", "reason", "bad_origin", "remote", remote)
+		s.log.Warn("dashboard login refused", append([]any{"reason", "bad_origin"}, client...)...)
 		writeError(w, http.StatusForbidden, "cross-origin request refused")
 		return
 	}
@@ -123,18 +124,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	id, err := s.auth.Authenticate(r.Context(), body.Token)
 	if err != nil {
 		if isTokenRejection(err) {
-			s.log.Warn("dashboard login refused", "reason", "invalid_token", "remote", remote)
+			s.log.Warn("dashboard login refused", append([]any{"reason", "invalid_token"}, client...)...)
 			writeError(w, http.StatusUnauthorized, "invalid, expired or revoked token")
 			return
 		}
-		s.log.Error("dashboard login: authentication backend failed", "error", err, "remote", remote)
+		s.log.Error("dashboard login: authentication backend failed", append([]any{"error", err}, client...)...)
 		writeError(w, http.StatusInternalServerError, "login is temporarily unavailable")
 		return
 	}
 	// HasScope treats admin as implying every scope.
 	if !id.HasScope(auth.ScopeReview) {
-		s.log.Warn("dashboard login refused", "reason", "missing_review_scope",
-			"user", id.User.Username, "token_id", id.TokenID, "remote", remote)
+		s.log.Warn("dashboard login refused", append([]any{"reason", "missing_review_scope",
+			"user", id.User.Username, "token_id", id.TokenID}, client...)...)
 		writeError(w, http.StatusForbidden, "this token lacks the review scope")
 		return
 	}
@@ -167,7 +168,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.sessions.delete(old)
 	}
 	s.setSessionCookie(w, r, sid, sess.expires)
-	s.log.Info("dashboard login", "user", sess.username, "token_id", sess.tokenID, "remote", remote)
+	s.log.Info("dashboard login", append([]any{"user", sess.username, "token_id", sess.tokenID}, client...)...)
 	writeJSON(w, http.StatusOK, viewOf(*sess))
 }
 
@@ -272,7 +273,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		s.sessions.delete(sid)
 	}
 	p, _ := PrincipalFrom(r.Context())
-	s.log.Info("dashboard logout", "user", p.Username, "token_id", p.TokenID)
+	s.log.Info("dashboard logout", append([]any{"user", p.Username, "token_id", p.TokenID}, clientip.From(r).LogAttrs()...)...)
 	s.clearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }

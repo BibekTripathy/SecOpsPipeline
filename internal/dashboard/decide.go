@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 
+	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
@@ -75,7 +76,7 @@ func (s *Server) approveHold(w http.ResponseWriter, r *http.Request) {
 	_, err := s.data.Reviewer.Approve(r.Context(), h.ID, who, via, note)
 	switch {
 	case err == nil:
-		s.log.Info("dashboard decision", "push", h.ID, "user", p.Username, "decision", "approved")
+		s.log.Info("dashboard decision", append([]any{"push", h.ID, "user", p.Username, "decision", "approved"}, clientip.From(r).LogAttrs()...)...)
 		writeJSON(w, http.StatusAccepted, map[string]string{
 			"status": "queued", "message": "approved; queued for forwarding"})
 	case errors.Is(err, gateway.ErrAlreadyApproved):
@@ -84,7 +85,7 @@ func (s *Server) approveHold(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not found")
 	default:
-		s.decisionError(w, h.ID, p, err)
+		s.decisionError(w, r, h.ID, p, err)
 	}
 }
 
@@ -104,7 +105,7 @@ func (s *Server) rejectHold(w http.ResponseWriter, r *http.Request) {
 	err := s.data.Reviewer.Reject(r.Context(), h.ID, who, via, note)
 	switch {
 	case err == nil:
-		s.log.Info("dashboard decision", "push", h.ID, "user", p.Username, "decision", "rejected")
+		s.log.Info("dashboard decision", append([]any{"push", h.ID, "user", p.Username, "decision", "rejected"}, clientip.From(r).LogAttrs()...)...)
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status": "rejected", "message": "rejected; nothing was forwarded"})
 	case errors.Is(err, store.ErrNotFound):
@@ -113,14 +114,14 @@ func (s *Server) rejectHold(w http.ResponseWriter, r *http.Request) {
 		// ErrHoldConflict of its own, so this is how it reports that.
 		writeError(w, http.StatusConflict, "this push has already been resolved")
 	default:
-		s.decisionError(w, h.ID, p, err)
+		s.decisionError(w, r, h.ID, p, err)
 	}
 }
 
 // decisionError maps the failures the two decisions share. The log line names
 // the push and the user and carries the error; it never carries the note,
 // which a reviewer may have pasted a secret into.
-func (s *Server) decisionError(w http.ResponseWriter, id string, p Principal, err error) {
+func (s *Server) decisionError(w http.ResponseWriter, r *http.Request, id string, p Principal, err error) {
 	switch {
 	case errors.Is(err, gateway.ErrNoteRequired):
 		writeCodedError(w, http.StatusBadRequest, err.Error(), codeNoteRequired)
@@ -134,10 +135,11 @@ func (s *Server) decisionError(w http.ResponseWriter, id string, p Principal, er
 		writeError(w, http.StatusConflict, "this push has already been rejected or expired")
 	case errors.Is(err, gateway.ErrAuditUnavailable):
 		s.log.Error("dashboard decision refused: audit log unavailable",
-			"push", id, "user", p.Username, "error", err)
+			append([]any{"push", id, "user", p.Username, "error", err}, clientip.From(r).LogAttrs()...)...)
 		writeError(w, http.StatusServiceUnavailable, "audit log unavailable; nothing changed")
 	default:
-		s.log.Error("dashboard decision failed", "push", id, "user", p.Username, "error", err)
+		s.log.Error("dashboard decision failed",
+			append([]any{"push", id, "user", p.Username, "error", err}, clientip.From(r).LogAttrs()...)...)
 		writeError(w, http.StatusInternalServerError, "the decision could not be completed")
 	}
 }

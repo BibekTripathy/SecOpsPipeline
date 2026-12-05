@@ -103,6 +103,21 @@ func (i Info) ClientString() string {
 	return i.Client.String()
 }
 
+// LogAttrs returns the slog key/value pairs every log line naming a client
+// uses: "client_ip", and "peer" (the direct TCP peer) only when the request
+// came through a trusted proxy, where it differs from the client.
+func (i Info) LogAttrs() []any {
+	attrs := []any{"client_ip", i.ClientString()}
+	if i.ViaProxy {
+		peer := "unknown"
+		if i.Peer.IsValid() {
+			peer = i.Peer.String()
+		}
+		attrs = append(attrs, "peer", peer)
+	}
+	return attrs
+}
+
 // Resolver resolves client addresses. The zero value and a nil *Resolver
 // trust no proxy.
 type Resolver struct {

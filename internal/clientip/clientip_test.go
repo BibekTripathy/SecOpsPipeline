@@ -229,3 +229,29 @@ func TestNewErrors(t *testing.T) {
 		t.Error("New accepted X-Forwarded-For header")
 	}
 }
+
+func TestInfoLogAttrs(t *testing.T) {
+	direct := Info{Client: netip.MustParseAddr("203.0.113.9"), Peer: netip.MustParseAddr("203.0.113.9")}
+	if got := direct.LogAttrs(); len(got) != 2 || got[0] != "client_ip" || got[1] != "203.0.113.9" {
+		t.Errorf("direct LogAttrs = %v, want only client_ip=203.0.113.9", got)
+	}
+	via := Info{
+		Client:   netip.MustParseAddr("198.51.100.7"),
+		Peer:     netip.MustParseAddr("10.0.0.5"),
+		ViaProxy: true,
+	}
+	want := []any{"client_ip", "198.51.100.7", "peer", "10.0.0.5"}
+	got := via.LogAttrs()
+	if len(got) != len(want) {
+		t.Fatalf("via-proxy LogAttrs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("via-proxy LogAttrs = %v, want %v", got, want)
+			break
+		}
+	}
+	if got := (Info{}).LogAttrs(); len(got) != 2 || got[1] != "unknown" {
+		t.Errorf("zero Info LogAttrs = %v, want client_ip=unknown only", got)
+	}
+}

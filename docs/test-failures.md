@@ -456,3 +456,32 @@ was changed.
   release binaries now also wait for the smoke test, so a tag cannot publish
   a release whose image failed it. `scripts/smoke-test.sh` and its checks
   were not changed.
+
+## TestTokenNeverLeaks (internal/dashboard/dashboard_test.go), wiring clientip into the dashboard logs
+
+- Error: `dashboard_test.go:640: log lacks "remote=":` followed by the login
+  log lines, which now carry `client_ip=192.0.2.1` and no `remote=`.
+- Suspected cause: the test lists the keys the login log lines must carry and
+  named the old `remote` key. This change deliberately replaces it with
+  `client_ip` (plus `peer` behind a trusted proxy) on every dashboard line
+  that names the client, via clientip.From(r).LogAttrs().
+- Fix: no code bug. The test's expectation of "the client address is logged"
+  is unchanged; only the key it looks for was renamed (`remote=` ->
+  `client_ip=`). The test is not wrong in intent, it was tied to a key this
+  change retires. Every other assertion in it (no token material in any
+  response or log, user, token_id, reasons) is untouched, and the new
+  clientip_test.go asserts the new key and that `remote=` is gone. No
+  assertion was weakened.
+
+## TestServeLogsForwardedClientIP (test/e2e/clientip_e2e_test.go), first run
+
+- Error: `serve logs still use the old remote key:` with the serve log shown;
+  the only candidate was `... msg="reviewer dashboard enabled" url_path=/dashboard/ allow_remote=false`.
+  The two client lines were correct (`client_ip=198.51.100.7 peer=127.0.0.1`,
+  `client_ip=198.51.100.8 peer=127.0.0.1`).
+- Suspected cause: a bug in the new test, not the code. It looked for the
+  substring `remote=`, which also matches the unrelated `allow_remote=` key.
+- Fix: the guard now looks for ` remote=` (a standalone key). The positive
+  assertions (both client_ips, peer, no presented token in the logs) are
+  unchanged and the check that the old key is gone still runs. Nothing
+  weakened: the test was newly written and had a too-broad substring.

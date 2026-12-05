@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 )
 
 // endpointRe splits a request path into a repository name and one of the
@@ -195,7 +196,8 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (auth.Iden
 
 	id, err := s.Auth.Authenticate(r.Context(), token)
 	if err != nil {
-		s.Log.Warn("rejected push credential", "remote", r.RemoteAddr, "error", err)
+		s.Log.Warn("rejected push credential",
+			append(clientip.From(r).LogAttrs(), "error", err)...)
 		w.Header().Set("WWW-Authenticate", `Basic realm="commit quarantine gateway"`)
 		// The reason is deliberately vague to the caller; the detail is in
 		// the gateway log.

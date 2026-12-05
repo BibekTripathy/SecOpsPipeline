@@ -123,7 +123,7 @@ repos:
 log:
   level: debug
   format: text
-`
+%[8]s`
 
 var tokenLine = regexp.MustCompile(`(?m)^\s+(sqg_[A-Za-z0-9_-]+)\s*$`)
 
@@ -151,6 +151,9 @@ type serveOptions struct {
 	// indented by two spaces and ending in a newline (for example a
 	// "  verify:" block).
 	ScanExtra string
+	// TopExtra is YAML appended at the end of the config as top-level keys
+	// (for example "server:\n  trusted_proxies: [...]\n"), ending in a newline.
+	TopExtra string
 }
 
 // newServeFixtureWithOptions is the general constructor behind
@@ -182,7 +185,7 @@ func newServeFixtureWithOptions(t *testing.T, opts serveOptions) *ServeFixture {
 		writeFile(t, policyPath, policyYAML)
 	}
 	writeFile(t, f.ConfigPath, fmt.Sprintf(serveConfigTmpl,
-		f.GitAddr, f.AdminAddr, f.DataDir, policyPath, ServeRepoName, f.UpstreamPath, opts.ScanExtra))
+		f.GitAddr, f.AdminAddr, f.DataDir, policyPath, ServeRepoName, f.UpstreamPath, opts.ScanExtra, opts.TopExtra))
 
 	// Users and tokens through the real CLI, same config as serve.
 	f.cli(t, "user", "-create", "alice")

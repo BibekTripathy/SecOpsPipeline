@@ -635,7 +635,7 @@ func TestTokenNeverLeaks(t *testing.T) {
 		}
 	}
 	logs := f.logs.String()
-	for _, want := range []string{"dashboard login", "user=rita", "token_id=", "remote=", "reason=missing_review_scope", "reason=invalid_token", "reason=bad_origin"} {
+	for _, want := range []string{"dashboard login", "user=rita", "token_id=", "client_ip=", "reason=missing_review_scope", "reason=invalid_token", "reason=bad_origin"} {
 		if !strings.Contains(logs, want) {
 			t.Errorf("log lacks %q:\n%s", want, logs)
 		}
