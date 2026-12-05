@@ -83,12 +83,12 @@ open:
 
 1. a README with an architecture diagram — **done**
 2. one measured result — **done**: 100% detection over 61 planted secrets
-   with 0 false positives, and 43 ms to scan a 200-file push
+   with 0 false positives, and 46 ms to scan a 200-file push
 3. a short demo GIF — **unblocked**; the e2e suite shows the exact flow to record
 
 ## Performance work that remains
 
-The floor is now `describe`, a flat ~3.5 ms of two `git` process spawns
+The floor is now `describe`, a flat ~5.5 ms of three `git` process spawns
 per push. Folding `rev-list` and `diff-tree` into the existing
 `cat-file --batch` process, or into a single `git log --raw` invocation,
 would cut it. It only matters for very small pushes, so it is not urgent.
@@ -138,5 +138,5 @@ Things a reader should know are missing, rather than discover:
   own keyring, so keyless signing verifies as "untrusted key".
 - **Advisories with neither a curated rating nor a CVSS vector** fall back to
   Medium severity.
-- **`describe` costs a flat ~3.5 ms** of two git process spawns per push.
+- **`describe` costs a flat ~5.5 ms** of three git process spawns per push.
   Only noticeable on very small pushes.

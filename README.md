@@ -4,8 +4,9 @@
 upstream only if policy allows.**
 
 A pre-commit hook is advice. `git push --no-verify` skips it, and so does a
-push from CI, a web editor, or any machine that never ran `make hooks`. This
-sits **in the push path** instead, where there is nothing to skip.
+push from CI, a web editor, or any machine where the hook was never
+installed. This sits **in the push path** instead, where there is nothing to
+skip.
 
 [![ci](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/ci.yml)
 [![release](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml/badge.svg)](https://github.com/BibekTripathy/SecOpsPipeline/actions/workflows/release.yml)
@@ -93,6 +94,23 @@ git push gateway main
 
 The token is printed **once** — only its SHA-256 digest is stored.
 
+**Reviewer dashboard.** It is enabled by default: `gateway serve` serves a
+browser dashboard for held pushes on the admin listener, but only when that
+listener is loopback. With the example config that is
+<http://127.0.0.1:9090/dashboard/>. Log in with a token that has the `review`
+scope (it cannot push):
+
+```sh
+./bin/gateway user  -create bob
+./bin/gateway token -user bob -issue dashboard -scopes review -repos acme/api
+```
+
+→ [Reviewer dashboard](docs/usage.md#reviewer-dashboard)
+
+Credential verification is off by default; turn it on per provider under
+`scan.verify` ([configuration](docs/configuration.md#scanning)). Enabling a
+provider sends the credentials it matches to that provider.
+
 With Docker:
 
 ```sh
@@ -106,25 +124,42 @@ docker compose up -d
 ## What a blocked push looks like
 
 ```
+remote:
 remote:   commit quarantine gateway
 remote:   --------------------------------------------------------
 remote:   repo     acme/api
+remote:   push     91156c1135137d4a
 remote:   verdict  BLOCKED -> nothing was pushed
 remote:
-remote:     critical aws-access-key-id            config.go:12
-remote:              AWS access key id committed [AKIA************MPLE]
+remote:   2 finding(s):
+remote:
+remote:     high     aws-secret-access-key        config.go:12
+remote:              AWS secret access key committed [wJal********************************EKEY]
+remote:     high     generic-assigned-secret      config.go:12
+remote:              Credential-looking value assigned to a secret-named variable committed [wJal********************************EKEY]
 remote:
 remote:   why:
-remote:     - rule "any-verified-secret" -> block (1 finding(s))
+remote:     - rule "any-verified-secret" -> block (2 finding(s))
+remote:     - rule "unverified-secret-needs-review" -> hold (2 finding(s))
 remote:
 remote:   Your commits were never forwarded. Remove the findings above and push
 remote:   again. If a credential was real, rotate it: it exists in your local
 remote:   history even though it did not reach the remote.
 remote:
-! [remote rejected] main -> main (pre-receive hook declined)
+ ! [remote rejected] main -> main (pre-receive hook declined)
 ```
 
+This is real output from the example policy, for AWS's documented example
+secret access key. The strictest matching rule wins, so `block` beats `hold`.
+(The example access key id alone is only `medium` and is **held**, not
+blocked.)
+
 The secret is redacted — a tool that reports a leak must not be a second leak.
+
+With a provider enabled under `scan.verify`, a credential the provider
+confirms is live is raised to critical and marked `(verified live)`, and a
+policy can block it. One the provider rejects keeps its severity and is marked
+`(provider rejected it)`. See [verification](docs/scanners.md#3-verification).
 
 ---
 
@@ -162,18 +197,27 @@ still earns its keep — it found two real gaps in the generic-assignment rule
 — and the **false positive count is the number that decides** whether
 developers trust the tool or route around it.
 
-**Cost** — the latency the gateway adds to a push:
+**Cost** — the scan time the gateway adds to a push (network transfer and
+git's own packfile handling are excluded):
 
 | 1 file, 4 KB | 50 files, 8 KB | 200 files, 8 KB | 500 files, 16 KB |
 |---:|---:|---:|---:|
-| 4.7 ms | 14.9 ms | 43.2 ms | 170 ms |
+| 6.8 ms | 16.9 ms | 45.7 ms | 176 ms |
 
-Writing these benchmarks found two problems worth 18–22× between them: a
-`git` process spawn per changed file, and ten regexes run against every line.
+Measured on an AMD Ryzen 7 7435HS; see [the benchmark](docs/benchmark.md) for
+the full table and setup, and reproduce with `make bench`.
+
+Writing these benchmarks found two problems that made the 200- and 500-file
+pushes 21× and 18× slower than they are now: a `git` process spawn per changed
+file, and ten regexes run against every line.
 
 ---
 
 ## Status
+
+The current release is **v0.2.0**. On top of the core gateway it adds the
+reviewer web dashboard and credential verification for GitHub, Slack and AWS
+(off by default).
 
 The MVP is complete and tested: 567 test functions across 26 packages,
 including an end-to-end suite that drives a real `git push`.
