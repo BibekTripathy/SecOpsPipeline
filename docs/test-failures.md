@@ -441,3 +441,18 @@ was changed.
 - Fix: the check now runs `npm ci` in web/ before the Go tests. The rerun
   of `DASHBOARD_DOM_TEST=1 go test -race -count=1 ./test/e2e/` passed, the
   browser test included. No code or test changed.
+
+## smoke test the image (.github/workflows/release.yml), first main release run for v0.2.0
+
+- Error: the smoke job failed with exit code 125: `docker: invalid reference
+  format: repository name (BibekTripathy/SecOpsPipeline) must be lowercase`.
+- Suspected cause: `IMAGE_NAME` is `github.repository`, which keeps the
+  owner's capitals. `docker/metadata-action` lowercases names, so the image
+  was built and pushed, but the smoke step passed the raw name to `docker
+  run`. It had never run before: v0.1.0's run failed earlier, at provenance
+  attestation, while the repository was private.
+- Fix: each job derives a lower-case `IMAGE` (`${REGISTRY}/${IMAGE_NAME,,}`)
+  and uses it for the tags, the attestation subject and the smoke test. The
+  release binaries now also wait for the smoke test, so a tag cannot publish
+  a release whose image failed it. `scripts/smoke-test.sh` and its checks
+  were not changed.
