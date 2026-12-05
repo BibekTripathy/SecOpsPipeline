@@ -334,7 +334,7 @@ func buildVerifier(cfg *config.Config, log *slog.Logger) secrets.Verifier {
 		providers = append(providers, verify.NewSlack(v.Slack.APIURL, client))
 	}
 	if v.AWS.Enabled {
-		log.Warn("credential verification provider is enabled but not available in this build", "provider", "aws")
+		providers = append(providers, verify.NewAWS(v.AWS.STSURL, v.AWS.Region, client))
 	}
 
 	if len(providers) == 0 {

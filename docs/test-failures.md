@@ -403,3 +403,28 @@ weakened:
 - Suspected cause: a naming clash in the new test, not a logic bug.
 - Fix: the new test is now TestProviderUnknownAnswerIsNeverCached. The
   existing test is unchanged and no assertion changed.
+
+## internal/verify aws provider and SigV4 tests (V4), while they were written
+
+Mistakes in the new code or tests, each fixed with no assertion weakened:
+
+- Compile error: `awsProvider redeclared in this block`. The new provider
+  type had the same name as a helper function in the existing
+  integration_test.go. The type is now awsVerifier and the existing test is
+  unchanged.
+- TestAWSCache: "server-side signature check failed: signature does not match
+  the known secret".
+  - The signer was correct. The test was wrong: its third call signed with a
+    different companion secret while the test server still expected the
+    first one, so the server's signature check rightly rejected it.
+  - Fix: the test server now expects the secret that call actually uses.
+- TestAWSTimeoutIsReasonTimeout: a data race under -race. The test called
+  sync.WaitGroup.Add inside the HTTP handler while the test goroutine was in
+  Wait, which misuses WaitGroup.
+  - Fix: the WaitGroup is gone. srv.Close(), which waits for every handler,
+    now proves that no handler is left blocked.
+
+The SigV4 signer matched AWS's published examples on the first run. Those
+are the IAM ListUsers canonical request, its hash, the string to sign and
+the signature, plus the signing-key derivation example. No expected value
+was changed.
