@@ -36,12 +36,8 @@ func Render(repo, pushID string, findings []finding.Finding, d policy.Decision) 
 				fmt.Fprintf(&b, "    ... and %d more; see the SARIF report\n", len(findings)-maxRendered)
 				break
 			}
-			fmt.Fprintf(&b, "    %-8s %-28s %s\n", f.Severity, f.RuleID, location(f))
-			fmt.Fprintf(&b, "             %s", f.Message)
-			if f.Redacted != "" {
-				fmt.Fprintf(&b, " [%s]", f.Redacted)
-			}
-			b.WriteString("\n")
+			fmt.Fprintf(&b, "    %-8s %-28s %s\n", f.Severity, f.RuleID, FindingLocation(f))
+			fmt.Fprintf(&b, "             %s\n", FindingSummary(f))
 		}
 	}
 
@@ -81,26 +77,6 @@ func nextSteps(v policy.Verdict) string {
 	default:
 		return "  No action needed."
 	}
-}
-
-func location(f finding.Finding) string {
-	switch {
-	case f.File != "" && f.Line > 0:
-		return fmt.Sprintf("%s:%d", f.File, f.Line)
-	case f.File != "":
-		return f.File
-	case f.Commit != "":
-		return shortHash(f.Commit)
-	default:
-		return "-"
-	}
-}
-
-func shortHash(h string) string {
-	if len(h) > 8 {
-		return h[:8]
-	}
-	return h
 }
 
 // sortedForDisplay puts the most severe findings first, so the truncation

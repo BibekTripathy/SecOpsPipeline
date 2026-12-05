@@ -11,7 +11,6 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/config"
-	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/globmatch"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
@@ -19,20 +18,6 @@ import (
 
 // defaultConfigPath is where every subcommand looks unless told otherwise.
 const defaultConfigPath = "configs/gateway.example.yaml"
-
-// findingLocation renders where a finding is, for the review output.
-func findingLocation(f finding.Finding) string {
-	switch {
-	case f.File != "" && f.Line > 0:
-		return fmt.Sprintf("%s:%d", f.File, f.Line)
-	case f.File != "":
-		return f.File
-	case f.Commit != "":
-		return shortRev(f.Commit)
-	default:
-		return "-"
-	}
-}
 
 // openDB loads the config and opens the database, which every admin
 // subcommand needs.
