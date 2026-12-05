@@ -323,17 +323,18 @@ func buildVerifier(cfg *config.Config, log *slog.Logger) secrets.Verifier {
 	v := cfg.Scan.Verify
 	var providers []verify.Provider
 
-	// PROVIDER REGISTRATION POINT: V3 adds the github and slack providers
-	// and V4 the aws provider here, each built from its config block and
-	// appended when enabled, e.g.
-	//	if v.GitHub.Enabled { providers = append(providers, verify.NewGitHub(...)) }
-	// Until a constructor exists an enabled provider is reported, not ignored.
-	for name, enabled := range map[string]bool{
-		"github": v.GitHub.Enabled, "slack": v.Slack.Enabled, "aws": v.AWS.Enabled,
-	} {
-		if enabled {
-			log.Warn("credential verification provider is enabled but not available in this build", "provider", name)
-		}
+	// Each provider is opt-in: an enabled one SENDS THE CREDENTIALS IT
+	// MATCHES TO THAT PROVIDER. All share one HTTP client, which never
+	// follows a redirect.
+	client := verify.NewHTTPClient(v.Timeout)
+	if v.GitHub.Enabled {
+		providers = append(providers, verify.NewGitHub(v.GitHub.APIURL, client))
+	}
+	if v.Slack.Enabled {
+		providers = append(providers, verify.NewSlack(v.Slack.APIURL, client))
+	}
+	if v.AWS.Enabled {
+		log.Warn("credential verification provider is enabled but not available in this build", "provider", "aws")
 	}
 
 	if len(providers) == 0 {

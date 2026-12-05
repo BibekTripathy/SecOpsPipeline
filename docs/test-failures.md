@@ -394,3 +394,12 @@ weakened:
   the AWS findings only, so it failed on it. This is correct behaviour, and
   the test now skips that rule in its AWS-pairing loop. The generic rule's
   status is asserted by TestEverySecretsFindingGetsAStatusAndNoticesDoNot.
+
+## internal/verify github and slack provider tests (V3), while they were written
+
+- Error: the package did not compile, with `TestUnknownIsNeverCached
+  redeclared in this block`. github_test.go reused the name of an existing
+  test in engine_test.go.
+- Suspected cause: a naming clash in the new test, not a logic bug.
+- Fix: the new test is now TestProviderUnknownAnswerIsNeverCached. The
+  existing test is unchanged and no assertion changed.
