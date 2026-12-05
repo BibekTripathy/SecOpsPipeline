@@ -132,3 +132,29 @@ func TestNilBaselineReportsEverything(t *testing.T) {
 		t.Errorf("a nil baseline must suppress nothing: %+v", res)
 	}
 }
+
+// A finding's verification is the provider's answer about the credential, not
+// part of its identity: a waiver must keep matching when the answer changes.
+func TestWaiverIgnoresVerification(t *testing.T) {
+	b := mustLoad(t, `
+version: 1
+entries:
+  - rule: aws-access-key-id
+    path: "testdata/*"
+    reason: deliberately planted test fixture
+`)
+	for _, v := range []finding.Verification{
+		finding.VerificationNone,
+		finding.VerificationUnknown,
+		finding.VerificationVerified,
+		finding.VerificationUnverified,
+	} {
+		res := b.Apply([]finding.Finding{
+			{RuleID: "aws-access-key-id", Scanner: "secrets", File: "testdata/keys.txt", Verification: v},
+		}, now)
+		if len(res.Reported) != 0 || len(res.Suppressed) != 1 {
+			t.Errorf("verification %q: reported=%d suppressed=%d, want 0/1",
+				v, len(res.Reported), len(res.Suppressed))
+		}
+	}
+}

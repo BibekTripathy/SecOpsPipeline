@@ -54,6 +54,34 @@ func (s *Severity) UnmarshalText(b []byte) error {
 	return nil
 }
 
+// Verification is what a credential's provider said about a secrets finding.
+// Every secrets finding carries one; findings from other scanners leave it
+// empty.
+type Verification string
+
+const (
+	// VerificationNone: not a credential finding (other scanners).
+	VerificationNone Verification = ""
+	// VerificationVerified: the provider accepted the credential: it is live.
+	VerificationVerified Verification = "verified"
+	// VerificationUnverified: the provider definitively rejected it
+	// (revoked, expired or invalid).
+	VerificationUnverified Verification = "unverified"
+	// VerificationUnknown: not checked, or the check was inconclusive
+	// (verification off, no provider for the rule, error, timeout, rate
+	// limited, or a required companion secret was missing).
+	VerificationUnknown Verification = "unknown"
+)
+
+// Valid reports whether v is one of the three statuses (not None).
+func (v Verification) Valid() bool {
+	switch v {
+	case VerificationVerified, VerificationUnverified, VerificationUnknown:
+		return true
+	}
+	return false
+}
+
 // Finding is one problem found in one quarantined push.
 type Finding struct {
 	// RuleID identifies the detection, e.g. "aws-access-key-id".
@@ -73,6 +101,12 @@ type Finding struct {
 	// Redacted holds a masked excerpt. Scanners must never put raw secret
 	// material here: it reaches terminals, SARIF files and the audit log.
 	Redacted string `json:"redacted,omitempty"`
+
+	// Verification is the provider's answer for a secrets finding. The
+	// reason code behind it lives in Metadata["verification_reason"]. It
+	// describes the credential's state, not the finding's identity, so it
+	// is never part of a baseline match or any other fingerprint.
+	Verification Verification `json:"verification,omitempty"`
 
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
