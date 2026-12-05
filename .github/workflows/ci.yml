@@ -184,3 +184,46 @@ jobs:
             echo "$untracked"
             exit 1
           fi
+
+  # The browser half of "a secret never appears in HTML": the real gateway
+  # binary and the real dashboard in headless Chromium (Playwright), checking
+  # the DOM, every response, the console, the CSP and browser storage. A
+  # separate job, not a step of `web`: it needs Go, git, a browser and the
+  # e2e fixture, and `web` should stay a fast Node-only check.
+  dashboard-dom:
+    name: dashboard dom redaction
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: configure git
+        run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "CI"
+          git config --global init.defaultBranch main
+
+      # `npm ci` installs the playwright library only; it does not download
+      # a browser (the package has no install script).
+      - name: install
+        working-directory: web
+        run: npm ci
+
+      - name: install chromium
+        working-directory: web
+        run: npx playwright install --with-deps chromium
+
+      # DASHBOARD_DOM_TEST=1 turns the test's skip (no node, no playwright)
+      # into a failure, so this check cannot silently vanish.
+      - name: dashboard dom redaction
+        run: DASHBOARD_DOM_TEST=1 go test -race -count=1 -run TestDashboardDOMRedaction ./test/e2e/

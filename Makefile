@@ -3,7 +3,7 @@ PKG     := github.com/BibekTripathy/SecOpsPipeline
 VERSION := $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X $(PKG)/internal/gateway.Version=$(VERSION)
 
-.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan web web-check
+.PHONY: all build test vet fmt lint cover clean run bench race redteam docker docker-smoke ci scan web web-check dom-test
 
 all: fmt vet test build
 
@@ -75,6 +75,14 @@ web:
 web-check: web
 	git diff --exit-code web/dist
 	@test -z "$$(git ls-files --others --exclude-standard web/dist)" || { echo "web/dist has untracked files"; exit 1; }
+
+# Browser DOM redaction test: the real gateway + dashboard in headless
+# Chromium. Needs `npm ci` in web/ (not run here) and a Chromium for Playwright (CI runs
+# `npx playwright install --with-deps chromium`; locally either do that or set
+# PW_CHROMIUM_PATH to a Chromium binary). Fails, rather than skips, when the
+# prerequisites are missing.
+dom-test:
+	DASHBOARD_DOM_TEST=1 go test -race -count=1 -run TestDashboardDOMRedaction -v ./test/e2e/
 
 # Everything the CI pipeline checks, runnable locally.
 ci: fmt vet scan

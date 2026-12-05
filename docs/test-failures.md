@@ -319,3 +319,29 @@ in the test, with no product assertion weakened:
 - Fix: the test plants the secret where a legacy value is still shown as
   stored (the entry's reasons, as a pre-check note would be; the hold test uses
   the stored repo name). No assertion was weakened.
+
+## TestDashboardDOMRedaction (test/e2e/dashboard_dom_test.go), first full run
+
+- Error: `FAIL [approve with secret note (refused)] forbidden string #0..#5
+  found in page HTML (page.content())`, the AWS corpus key and its hidden-part
+  windows.
+- Suspected cause: a real bug in the frontend, not the test. After the API
+  refused a note containing a credential (400, masked excerpt), the hold
+  detail page kept the typed note in its controlled textarea, which React
+  mirrors into the DOM, so the raw secret stayed in the page HTML.
+- Fix: commit "fix: clear a refused note that contains a credential from the
+  page". Note errors carry a code; on note_contains_secret the page clears
+  the note and says why. The test passes unchanged.
+
+## dom-redaction.mjs (web/scripts), while it was written
+
+Mistakes in the new script, each fixed in the script with no check weakened:
+
+- The missing-asset 404 page failed the "no style= attribute" check:
+  Chromium's own plain-text viewer adds that attribute, not the dashboard.
+  That page now gets the redaction checks only, as it is not a dashboard page.
+- The CSP self-test used `new Function`, but page.evaluate bypasses CSP for
+  eval, so the probe proved nothing. It now injects an inline script and an
+  inline style and requires that neither runs and a violation is recorded.
+- A "hold still pending" check looked for text shown only on resolved holds.
+  It now asserts that no "This hold is ..." text appears.
