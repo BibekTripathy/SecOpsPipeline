@@ -28,6 +28,10 @@ type Target struct {
 	NewRev string
 
 	Commits []gitutil.Commit
+	// Tags is the annotated tag objects the push introduces (a tag push
+	// peeled to its commit). Nil for a branch push and for hand-built
+	// targets.
+	Tags []gitutil.Tag
 	// Files is the net diff of the push (old..new, or against the branch
 	// point for a new ref). Scanners that judge the resulting state, such
 	// as IaC and dependency checks, use it.
@@ -190,10 +194,15 @@ func (t *Target) ReadFilePrefix(ctx context.Context, f gitutil.ChangedFile, maxB
 // ReadCommitMessage returns the message of one of the push's commits, cut to
 // maxBytes, and its full length.
 func (t *Target) ReadCommitMessage(ctx context.Context, hash string, maxBytes int64) ([]byte, int64, error) {
-	var (
-		raw []byte
-		err error
-	)
+	msg, size, _, _, err := t.ReadCommit(ctx, hash, maxBytes)
+	return msg, size, err
+}
+
+// ReadCommit returns one of the push's commits: its message cut to maxBytes
+// and the message's full length, and the author and committer as
+// "Name <email>". The object is read once.
+func (t *Target) ReadCommit(ctx context.Context, hash string, maxBytes int64) (msg []byte, size int64, author, committer string, err error) {
+	var raw []byte
 	if t.Blobs != nil {
 		// The batch reader serves any object type. Read the commit whole:
 		// git has no way to ask for just the message.
@@ -202,14 +211,15 @@ func (t *Target) ReadCommitMessage(ctx context.Context, hash string, maxBytes in
 		raw, err = gitutil.ReadCommit(ctx, t.Git, hash)
 	}
 	if err != nil {
-		return nil, 0, fmt.Errorf("read commit %s: %w", hash, err)
+		return nil, 0, "", "", fmt.Errorf("read commit %s: %w", hash, err)
 	}
-	msg := gitutil.CommitMessage(raw)
-	size := int64(len(msg))
+	msg = gitutil.CommitMessage(raw)
+	size = int64(len(msg))
 	if maxBytes > 0 && size > maxBytes {
 		msg = msg[:maxBytes]
 	}
-	return msg, size, nil
+	author, committer = gitutil.CommitIdentities(raw)
+	return msg, size, author, committer, nil
 }
 
 // Scanner is one detection plugin. Implementations must be safe for concurrent

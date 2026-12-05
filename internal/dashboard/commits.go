@@ -89,7 +89,7 @@ func (s *Server) commitsOf(ctx context.Context, h store.HeldPush) (out []commitV
 			return out, true
 		}
 		sha := parts[i]
-		c := commitView{SHA: sha, Short: gateway.ShortRev(sha), Author: parts[i+1]}
+		c := commitView{SHA: sha, Short: gateway.ShortRev(sha), Author: gateway.DisplayAuthor(parts[i+1])}
 		if t, err := time.Parse(time.RFC3339, parts[i+2]); err == nil {
 			c.Date = rfc3339(t)
 		}

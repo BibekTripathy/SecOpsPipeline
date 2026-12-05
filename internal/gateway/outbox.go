@@ -186,7 +186,7 @@ func (o *Outbox) Attempt(ctx context.Context, row store.PendingForward, tracked 
 					nonFF = true
 				}
 				o.Log.Error("forward ref", "push", row.PushID, "repo", row.Repo,
-					"ref", r.Ref, "attempt", attempt, "error", err)
+					"ref", DisplayRef(r.Ref), "attempt", attempt, "error", DisplayError(err))
 			}
 		}
 	}
@@ -205,7 +205,7 @@ func (o *Outbox) Attempt(ctx context.Context, row store.PendingForward, tracked 
 	row.Attempts = attempt
 	row.LastError = ""
 	if lastErr != nil {
-		row.LastError = lastErr.Error()
+		row.LastError = DisplayError(lastErr)
 	}
 
 	var dead string
@@ -436,7 +436,7 @@ func (o *Outbox) record(row store.PendingForward, r store.ForwardRef, event stri
 	_, err := o.Audit.Append(audit.Entry{
 		PushID:  row.PushID,
 		Repo:    row.Repo,
-		Ref:     r.Ref,
+		Ref:     DisplayRef(r.Ref),
 		OldRev:  r.OldRev,
 		NewRev:  r.NewRev,
 		Actor:   row.Actor,

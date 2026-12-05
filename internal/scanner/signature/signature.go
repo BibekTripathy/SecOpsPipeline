@@ -12,6 +12,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
 )
 
 // Scanner implements scanner.Scanner for commit signatures.
@@ -29,7 +30,9 @@ func (s *Scanner) Name() string { return "signature" }
 func (s *Scanner) Scan(_ context.Context, t *scanner.Target) ([]finding.Finding, error) {
 	var out []finding.Finding
 	for _, c := range t.Commits {
-		meta := map[string]string{"author": c.Email, "subject": c.Subject}
+		// Metadata reaches the SARIF report, and an address or subject is
+		// free text the author controls: record it masked.
+		meta := map[string]string{"author": secrets.Mask(c.Email), "subject": secrets.Mask(c.Subject)}
 		switch c.Signature {
 		case gitutil.SigGood:
 			continue

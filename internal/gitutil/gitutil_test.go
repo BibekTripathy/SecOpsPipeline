@@ -274,3 +274,47 @@ func TestCommitMessageIsReadWhole(t *testing.T) {
 		t.Error("an object with no message must yield nil")
 	}
 }
+
+func TestCommitIdentitiesAndPushedTags(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.txt", "x\n")
+	r.git("add", ".")
+	r.git("-c", "user.name=Ann Author", "-c", "user.email=ann@example.com", "commit", "-q", "-m", "m")
+	head := r.git("rev-parse", "HEAD")
+
+	raw, err := ReadCommit(context.Background(), r.repo, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	author, committer := CommitIdentities(raw)
+	if author != "Ann Author <ann@example.com>" || committer != "Ann Author <ann@example.com>" {
+		t.Errorf("identities = %q, %q", author, committer)
+	}
+	// A message line that looks like a header is not one.
+	a2, c2 := CommitIdentities([]byte("tree x\nauthor A <a@x> 1 +0000\ncommitter C <c@x> 1 +0000\n\nauthor Evil <e@x> 1 +0000\n"))
+	if a2 != "A <a@x>" || c2 != "C <c@x>" {
+		t.Errorf("identities = %q, %q", a2, c2)
+	}
+
+	// A plain commit has no tags; a tag of a tag yields both layers.
+	if tags, err := PushedTags(context.Background(), r.repo, head); err != nil || len(tags) != 0 {
+		t.Errorf("PushedTags(commit) = %v, %v", tags, err)
+	}
+	r.git("-c", "user.name=Tag Er", "-c", "user.email=t@example.com", "tag", "-a", "-m", "inner msg", "inner", head)
+	inner := r.git("rev-parse", "inner")
+	r.git("-c", "user.name=Outer Er", "-c", "user.email=o@example.com", "tag", "-a", "-m", "outer msg", "outer", inner)
+	outer := r.git("rev-parse", "outer")
+	tags, err := PushedTags(context.Background(), r.repo, outer)
+	if err != nil || len(tags) != 2 {
+		t.Fatalf("PushedTags = %+v, %v", tags, err)
+	}
+	if tags[0].Hash != outer || tags[0].Tagger != "Outer Er <o@example.com>" || strings.TrimSpace(tags[0].Message) != "outer msg" {
+		t.Errorf("outer tag = %+v", tags[0])
+	}
+	if tags[1].Hash != inner || tags[1].Tagger != "Tag Er <t@example.com>" {
+		t.Errorf("inner tag = %+v", tags[1])
+	}
+	if tags, err := PushedTags(context.Background(), r.repo, ZeroOID); err != nil || len(tags) != 0 {
+		t.Errorf("PushedTags(zero) = %v, %v", tags, err)
+	}
+}

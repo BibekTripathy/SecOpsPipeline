@@ -331,3 +331,85 @@ func CommitMessage(raw []byte) []byte {
 	}
 	return nil
 }
+
+// CommitIdentities returns the author and committer of a raw commit object as
+// "Name <email>", without the timestamp. Reading the object's own headers
+// covers the committer, which NewCommits does not list, and is exact: the
+// headers are length-delimited, not framed with separator bytes. Either value
+// is empty when the header is absent.
+func CommitIdentities(raw []byte) (author, committer string) {
+	headers := raw
+	if i := bytes.Index(raw, []byte("\n\n")); i >= 0 {
+		headers = raw[:i]
+	}
+	for _, line := range strings.Split(string(headers), "\n") {
+		switch {
+		case author == "" && strings.HasPrefix(line, "author "):
+			author = identity(strings.TrimPrefix(line, "author "))
+		case committer == "" && strings.HasPrefix(line, "committer "):
+			committer = identity(strings.TrimPrefix(line, "committer "))
+		}
+	}
+	return author, committer
+}
+
+// identity drops the trailing " <unix time> <zone>" of a header value.
+func identity(v string) string {
+	for n := 0; n < 2; n++ {
+		i := strings.LastIndexByte(v, ' ')
+		if i < 0 {
+			return v
+		}
+		v = v[:i]
+	}
+	return v
+}
+
+// Tag is an annotated tag object the push introduces.
+type Tag struct {
+	Hash    string
+	Tagger  string // "Name <email>", empty when the tag has no tagger
+	Message string
+}
+
+// maxTagDepth bounds how many tag-of-tag layers PushedTags will follow.
+const maxTagDepth = 16
+
+// PushedTags returns the annotated tag objects reachable from newRev by
+// peeling: newRev itself when it is a tag, then the tag it points at, and so
+// on until a non-tag object. A push of a plain commit or a deletion has none.
+func PushedTags(ctx context.Context, repo Repo, newRev string) ([]Tag, error) {
+	var tags []Tag
+	oid := newRev
+	for depth := 0; depth < maxTagDepth && oid != "" && oid != ZeroOID; depth++ {
+		typ, err := Run(ctx, repo, "cat-file", "-t", oid)
+		if err != nil {
+			return tags, err
+		}
+		if strings.TrimSpace(string(typ)) != "tag" {
+			break
+		}
+		raw, err := Run(ctx, repo, "cat-file", "tag", oid)
+		if err != nil {
+			return tags, err
+		}
+		t := Tag{Hash: oid}
+		headers, msg := string(raw), ""
+		if i := strings.Index(headers, "\n\n"); i >= 0 {
+			headers, msg = headers[:i], headers[i+2:]
+		}
+		t.Message = msg
+		next := ""
+		for _, line := range strings.Split(headers, "\n") {
+			switch {
+			case strings.HasPrefix(line, "object "):
+				next = strings.TrimPrefix(line, "object ")
+			case t.Tagger == "" && strings.HasPrefix(line, "tagger "):
+				t.Tagger = identity(strings.TrimPrefix(line, "tagger "))
+			}
+		}
+		tags = append(tags, t)
+		oid = next
+	}
+	return tags, nil
+}

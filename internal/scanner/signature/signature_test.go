@@ -2,6 +2,7 @@ package signature
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
@@ -39,5 +40,26 @@ func TestUnsignedOnlyReportedWhenRequired(t *testing.T) {
 	}
 	if n := scan(t, true, gitutil.SigNoSignature); n != 1 {
 		t.Errorf("findings = %d, want 1 when signing is required", n)
+	}
+}
+
+// The finding's metadata reaches the SARIF report; an author address or
+// subject carrying a credential must be recorded masked.
+func TestFindingMetadataIsMasked(t *testing.T) {
+	const secret = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+	target := &scanner.Target{Commits: []gitutil.Commit{{
+		Hash: "abc", Email: secret + "@example.com", Subject: "use " + secret, Signature: gitutil.SigBad,
+	}}}
+	found, err := New(false).Scan(context.Background(), target)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("Scan = %v, %v", found, err)
+	}
+	for k, v := range found[0].Metadata {
+		if strings.Contains(v, secret) {
+			t.Errorf("metadata %q carries the raw secret: %q", k, v)
+		}
+	}
+	if found[0].Metadata["author"] == "" || found[0].Metadata["subject"] == "" {
+		t.Errorf("metadata lost its context: %v", found[0].Metadata)
 	}
 }

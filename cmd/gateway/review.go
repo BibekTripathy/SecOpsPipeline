@@ -138,7 +138,7 @@ func listHeld(ctx context.Context, r *gateway.Reviewer) error {
 	fmt.Fprintln(w, "ID\tREPO\tREF\tACTOR\tFINDINGS\tWAITING")
 	for _, h := range held {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\t%s\n",
-			h.ID, h.Repo, h.Ref, h.ActorUsername, len(h.Findings), gateway.Waited(h.Age()))
+			h.ID, h.Repo, gateway.DisplayRef(h.Ref), h.ActorUsername, len(h.Findings), gateway.Waited(h.Age()))
 	}
 	return w.Flush()
 }
@@ -149,7 +149,7 @@ func showHeld(ctx context.Context, r *gateway.Reviewer, id string) error {
 		return err
 	}
 
-	fmt.Printf("push     %s\nrepo     %s\nref      %s\n", h.ID, h.Repo, h.Ref)
+	fmt.Printf("push     %s\nrepo     %s\nref      %s\n", h.ID, h.Repo, gateway.DisplayRef(h.Ref))
 	fmt.Printf("commits  %s..%s\nactor    %s\nstate    %s\nwaiting  %s\n\n",
 		gateway.ShortRev(h.OldRev), gateway.ShortRev(h.NewRev), h.ActorUsername, h.State, gateway.Waited(h.Age()))
 

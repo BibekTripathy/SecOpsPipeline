@@ -317,7 +317,7 @@ func (r *Reviewer) record(h store.HeldPush, verdict, actor, via, note string) er
 	if _, err := r.Audit.Append(audit.Entry{
 		PushID:       h.ID,
 		Repo:         h.Repo,
-		Ref:          h.Ref,
+		Ref:          DisplayRef(h.Ref),
 		OldRev:       h.OldRev,
 		NewRev:       h.NewRev,
 		Actor:        actor,

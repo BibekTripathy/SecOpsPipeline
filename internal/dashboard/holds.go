@@ -106,7 +106,7 @@ func (s *Server) listHolds(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		row := holdSummary{
-			ID: h.ID, Repo: h.Repo, Ref: h.Ref, Pusher: h.ActorUsername,
+			ID: h.ID, Repo: h.Repo, Ref: gateway.DisplayRef(h.Ref), Pusher: h.ActorUsername,
 			CreatedAt: rfc3339(h.CreatedAt), Age: gateway.Waited(h.Age()),
 			FindingCount: len(h.Findings), ExpiresAt: s.expiresAt(h),
 		}
@@ -144,7 +144,7 @@ func (s *Server) showHold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := holdDetail{
-		ID: h.ID, Repo: h.Repo, Ref: h.Ref, OldRev: h.OldRev, NewRev: h.NewRev,
+		ID: h.ID, Repo: h.Repo, Ref: gateway.DisplayRef(h.Ref), OldRev: h.OldRev, NewRev: h.NewRev,
 		Pusher: h.ActorUsername, CreatedAt: rfc3339(h.CreatedAt), Age: gateway.Waited(h.Age()),
 		ExpiresAt: s.expiresAt(h), State: string(h.State),
 		Findings: findingViews(h.Findings),

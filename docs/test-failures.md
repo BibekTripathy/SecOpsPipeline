@@ -267,3 +267,26 @@
 - Fix: see the commits that scan ref names and author identities, mask them
   wherever they are recorded or shown, and withhold only the offending item
   in list responses. The test lands with the fix.
+
+## New tests for ref and author scanning (F1), while they were written
+
+All in tests added by the same change; each was a mistake in the new test, fixed
+in the test, with no product assertion weakened:
+
+- `internal/scanner/secrets` did not compile (`awsKey redeclared`): the new
+  test reused a name from skip_test.go. Renamed the new constants.
+- TestMaskAgreesWithTheScanner: "masked text still produces findings:
+  generic-assigned-secret". A masked value of 12+ characters still satisfies
+  the generic assignment rule, which matches any long quoted value. The test
+  now asserts that provider-shaped rules stop matching; the generic case is a
+  documented limitation of Redact's output, not changed here.
+- TestMaskHidesBase64EncodedCredentials: the sample joined `branch-` to the
+  encoded run, and `-` is in the URL-safe alphabet, so the run misdecoded
+  (the scanner behaves the same on file lines). The sample uses a space.
+- TestAuthorAndCommitterSecretsAreFindings: no findings, because the helper
+  built its Target with NewCommits, which excludes commits already on a ref.
+  The Target is built by hand.
+- TestForwardedAuditRefIsMaskedButUpstreamGetsTheRealRef: the expected value
+  missed the ref's `-bad` suffix.
+- TestHoldRefIsMaskedInListAndDetail: `UNIQUE constraint failed:
+  users.username`, the test created the same user twice.

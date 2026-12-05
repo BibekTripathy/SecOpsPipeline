@@ -132,6 +132,13 @@ var tokenLine = regexp.MustCompile(`(?m)^\s+(sqg_[A-Za-z0-9_-]+)\s*$`)
 // starts `gateway serve` and waits for the admin health endpoint.
 func newServeFixture(t *testing.T) *ServeFixture {
 	t.Helper()
+	return newServeFixtureWithPolicy(t, serveHoldPolicy)
+}
+
+// newServeFixtureWithPolicy is newServeFixture with an explicit policy file
+// body; "" uses no policy file, i.e. the gateway's built-in default policy.
+func newServeFixtureWithPolicy(t *testing.T, policyYAML string) *ServeFixture {
+	t.Helper()
 	requireGit(t)
 
 	dir := t.TempDir()
@@ -150,8 +157,11 @@ func newServeFixture(t *testing.T) *ServeFixture {
 
 	run(t, dir, "git", "init", "--bare", "--quiet", "--initial-branch=main", f.UpstreamPath)
 
-	policyPath := filepath.Join(dir, "policy.yaml")
-	writeFile(t, policyPath, serveHoldPolicy)
+	policyPath := ""
+	if policyYAML != "" {
+		policyPath = filepath.Join(dir, "policy.yaml")
+		writeFile(t, policyPath, policyYAML)
+	}
 	writeFile(t, f.ConfigPath, fmt.Sprintf(serveConfigTmpl,
 		f.GitAddr, f.AdminAddr, f.DataDir, policyPath, ServeRepoName, f.UpstreamPath))
 

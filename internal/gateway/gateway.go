@@ -337,7 +337,7 @@ func (g *Gateway) Decide(ctx context.Context, req hook.Request) hook.Response {
 	// nothing left for a reviewer to approve.
 	if verdict == policy.Hold {
 		if err := g.preserve(ctx, state.push, git, req); err != nil {
-			g.Log.Error("preserve held objects", "push", req.PushID, "error", err)
+			g.Log.Error("preserve held objects", "push", req.PushID, "error", DisplayError(err))
 			return hook.Response{Err: "could not park the push for review"}
 		}
 	}
@@ -374,6 +374,10 @@ func (g *Gateway) describe(ctx context.Context, push *quarantine.Push, git gitut
 	if err != nil {
 		return nil, err
 	}
+	tags, err := gitutil.PushedTags(ctx, git, u.NewRev)
+	if err != nil {
+		return nil, err
+	}
 	return &scanner.Target{
 		Repo:     push.Repo,
 		Git:      git,
@@ -381,6 +385,7 @@ func (g *Gateway) describe(ctx context.Context, push *quarantine.Push, git gitut
 		OldRev:   u.OldRev,
 		NewRev:   u.NewRev,
 		Commits:  commits,
+		Tags:     tags,
 		Files:    files,
 		NewBlobs: blobs,
 	}, nil
@@ -392,7 +397,7 @@ func (g *Gateway) record(ctx context.Context, state *inflightPush, u hook.RefUpd
 	if _, err := g.Audit.Append(audit.Entry{
 		PushID:        state.push.ID,
 		Repo:          state.push.Repo,
-		Ref:           u.Ref,
+		Ref:           DisplayRef(u.Ref),
 		OldRev:        u.OldRev,
 		NewRev:        u.NewRev,
 		Actor:         state.identity.User.Username,
@@ -466,7 +471,7 @@ func (g *Gateway) release(ctx context.Context, push *quarantine.Push, repo strin
 			// A deletion. The gateway does not propagate ref deletions:
 			// there is nothing to scan, and deleting a branch upstream is
 			// not something a scanning proxy should do on its own.
-			g.Log.Warn("ref deletion not forwarded", "repo", repo, "ref", u.Ref)
+			g.Log.Warn("ref deletion not forwarded", "repo", repo, "ref", DisplayRef(u.Ref))
 			continue
 		}
 		row.Refs = append(row.Refs, store.ForwardRef{Ref: u.Ref, OldRev: u.OldRev, NewRev: u.NewRev})

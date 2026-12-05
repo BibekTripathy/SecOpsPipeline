@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gitutil"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner"
 )
 
@@ -118,18 +119,56 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 
 	// A commit message is free text that the author controls and that
 	// travels with the push, so it is as good a place to hide a pasted
-	// token as any file. Findings are attributed to the commit.
+	// token as any file. Findings are attributed to the commit. The author
+	// and committer identities are free text too, and travel the same way.
 	for _, c := range t.Commits {
 		if err := ctx.Err(); err != nil {
 			return out, err
 		}
-		msg, size, err := t.ReadCommitMessage(ctx, c.Hash, max)
+		msg, size, author, committer, err := t.ReadCommit(ctx, c.Hash, max)
 		if err != nil {
 			return out, err
 		}
 		out = append(out, s.scanText(ctx, "commit:"+c.Hash, c.Hash, msg, size, max)...)
+		out = append(out, s.scanMeta(ctx, "author:"+c.Hash, c.Hash, "in commit author", author)...)
+		out = append(out, s.scanMeta(ctx, "committer:"+c.Hash, c.Hash, "in commit committer", committer)...)
+	}
+
+	// Annotated tags carry a tagger identity and a message of their own.
+	for _, tg := range t.Tags {
+		out = append(out, s.scanMeta(ctx, "tagger:"+tg.Hash, tg.Hash, "in tagger", tg.Tagger)...)
+		msg := tg.Message
+		if max > 0 && int64(len(msg)) > max {
+			msg = msg[:max]
+		}
+		out = append(out, s.scanMeta(ctx, "tag:"+tg.Hash, tg.Hash, "in tag message", msg)...)
+	}
+
+	// The ref name is chosen by the pusher and recorded everywhere the push
+	// is, and a pushed ref is created upstream under that name. It is
+	// attributed by its masked form so the finding itself never carries
+	// the raw value.
+	//
+	// A deletion (NewRev all zeros) is not scanned: it sends nothing new
+	// upstream, since the name is already there, and holding or blocking it
+	// would stop people cleaning up a leaked branch through the gateway.
+	// The name is still masked wherever it is recorded or shown.
+	if t.Ref != "" && t.NewRev != gitutil.ZeroOID {
+		out = append(out, s.scanMeta(ctx, "ref:"+Mask(t.Ref), "", "in ref name", t.Ref)...)
 	}
 	return out, nil
+}
+
+// scanMeta scans a short piece of push metadata (a ref name, an identity, a
+// tag message) as text. what says where the match was, for the message; the
+// file is the attribution and must not carry the raw value.
+func (s *Scanner) scanMeta(ctx context.Context, file, commit, what, text string) []finding.Finding {
+	if text == "" {
+		return nil
+	}
+	m := &matcher{s: s, ctx: ctx, file: file, commit: commit, where: what}
+	m.scan([]byte(text))
+	return m.out
 }
 
 // ScanContent applies the rule set to one file's contents, with the
@@ -209,7 +248,12 @@ func skipped(filePath, commit, reason string, size, max int64) finding.Finding {
 // found within a line.
 func (s *Scanner) matchLines(ctx context.Context, filePath, commit string, content []byte) []finding.Finding {
 	m := &matcher{s: s, ctx: ctx, file: filePath, commit: commit}
+	m.scan(content)
+	return m.out
+}
 
+// scan applies the rules to every line of content.
+func (m *matcher) scan(content []byte) {
 	sc := bufio.NewScanner(bytes.NewReader(content))
 	// A line can be as long as the file. The default 1MiB cap would end
 	// the scan silently at the first longer line -- the same hiding place
@@ -221,7 +265,6 @@ func (s *Scanner) matchLines(ctx context.Context, filePath, commit string, conte
 		m.line(line, lineNo, "")
 		m.encoded(line, lineNo)
 	}
-	return m.out
 }
 
 // matcher carries the per-file state of a scan: the output and the buffers
@@ -231,7 +274,10 @@ type matcher struct {
 	ctx    context.Context
 	file   string
 	commit string
-	out    []finding.Finding
+	// where, when set, replaces "committed" in a finding's message, for
+	// matches in push metadata rather than in committed content.
+	where string
+	out   []finding.Finding
 
 	// lower is reused across lines so the prefilter allocates nothing.
 	// Most lines of most files match no rule, and the prefilter is what
@@ -259,6 +305,9 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 		sev := finding.SeverityMedium
 		meta := map[string]string{"rule": rule.Description, "layer": "pattern"}
 		msg := rule.Description + " committed"
+		if m.where != "" {
+			msg = rule.Description + " " + m.where
+		}
 		if encoding != "" {
 			meta["encoding"] = encoding
 			msg += " (" + encoding + "-encoded)"
@@ -283,6 +332,9 @@ func (m *matcher) line(line string, lineNo int, encoding string) {
 			meta["layer"] = "pattern+entropy"
 		}
 
+		if m.where != "" {
+			lineNo = 0 // metadata is not a file: there is no line to point at
+		}
 		m.out = append(m.out, finding.Finding{
 			RuleID:   rule.ID,
 			Severity: sev,

@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
@@ -17,7 +19,15 @@ import (
 
 // FindingLocation says where a finding is: "file:line", "file", the
 // abbreviated commit id, or "-" when nothing is known.
+//
+// Findings in push metadata have no file: the scanner attributes them with
+// File "ref:<masked name>", "author:<sha>", "committer:<sha>", "tagger:<sha>"
+// or "tag:<sha>", and they read as "ref name", "author of commit <short>"
+// and so on. The ref's own text is not repeated here; DisplayRef shows it.
 func FindingLocation(f finding.Finding) string {
+	if loc, ok := metaLocation(f.File); ok {
+		return loc
+	}
 	switch {
 	case f.File != "" && f.Line > 0:
 		return fmt.Sprintf("%s:%d", f.File, f.Line)
@@ -28,6 +38,42 @@ func FindingLocation(f finding.Finding) string {
 	default:
 		return "-"
 	}
+}
+
+func metaLocation(file string) (string, bool) {
+	if file == "ref:" || strings.HasPrefix(file, "ref:") {
+		return "ref name", true
+	}
+	for _, m := range []struct{ prefix, label string }{
+		{"author:", "author of commit "},
+		{"committer:", "committer of commit "},
+		{"tagger:", "tagger of tag "},
+		{"tag:", "message of tag "},
+	} {
+		if sha, ok := strings.CutPrefix(file, m.prefix); ok {
+			return m.label + ShortRev(sha), true
+		}
+	}
+	return "", false
+}
+
+// DisplayRef is a ref name made safe to record or show: the scanner's
+// redaction applied to any credential in it. Every output site for a ref (audit
+// entries, logs, terminal, CLI, dashboard) goes through it. The raw ref stays in
+// the store and the quarantine repo only, since forwarding an approved push
+// needs it; never pass this value to git.
+func DisplayRef(ref string) string { return secrets.Mask(ref) }
+
+// DisplayAuthor is a commit author or committer name made safe to show.
+func DisplayAuthor(name string) string { return secrets.Mask(name) }
+
+// DisplayError is an error's text made safe to log or record: git errors
+// quote the ref they were given.
+func DisplayError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return secrets.Mask(err.Error())
 }
 
 // FindingSummary is the human-readable text of a finding: its message,

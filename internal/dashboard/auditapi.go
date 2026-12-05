@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 )
 
 const (
@@ -139,7 +140,7 @@ func (s *Server) listAudit(w http.ResponseWriter, r *http.Request) {
 			reasons = []string{}
 		}
 		rows = append(rows, auditEntryView{
-			Time: rfc3339(e.Time), PushID: e.PushID, Repo: e.Repo, Ref: e.Ref,
+			Time: rfc3339(e.Time), PushID: e.PushID, Repo: e.Repo, Ref: gateway.DisplayRef(e.Ref),
 			Actor: e.Actor, Verdict: e.Verdict, FindingCount: e.FindingCount,
 			Reasons: reasons, Attempt: e.Attempt, Hash: e.Hash,
 		})
