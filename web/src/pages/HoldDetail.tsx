@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth'
-import { Card, ErrorBox, linkCls, Loading, PageTitle, SeverityBadge, tableWrap, td, th } from '../components/ui'
+import { Card, ErrorBox, linkCls, Loading, PageTitle, SeverityBadge, tableWrap, td, th, VerificationBadge } from '../components/ui'
 import { formatTime, useLoad, useTitle } from '../hooks'
 import type { HoldDetail as Hold } from '../types'
 
@@ -237,6 +237,7 @@ export default function HoldDetail() {
                   <tr>
                     <th scope="col" className={th}>Severity</th>
                     <th scope="col" className={th}>Rule</th>
+                    <th scope="col" className={th}>Verification</th>
                     <th scope="col" className={th}>Location</th>
                     <th scope="col" className={th}>Summary</th>
                   </tr>
@@ -248,6 +249,9 @@ export default function HoldDetail() {
                       <td className={`${td} font-mono text-xs`}>
                         {f.rule_id}
                         <div className="text-slate-600 dark:text-slate-400">{f.scanner}</div>
+                      </td>
+                      <td className={td}>
+                        <VerificationBadge verification={f.verification} reason={f.verification_reason} />
                       </td>
                       <td className={`${td} break-all font-mono text-xs`}>{f.location}</td>
                       <td className={`${td} whitespace-pre-wrap break-words font-mono text-xs`}>{f.summary}</td>

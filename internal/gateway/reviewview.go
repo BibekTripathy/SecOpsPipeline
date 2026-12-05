@@ -77,16 +77,44 @@ func DisplayError(err error) string {
 }
 
 // FindingSummary is the human-readable text of a finding: its message,
-// followed by " [<redacted excerpt>]" when there is one.
+// followed by " [<redacted excerpt>]" when there is one, followed by what the
+// credential's provider said about it, when that is worth saying:
+//
+//	" (verified live)"           the provider accepted the credential
+//	" (provider rejected it)"    the provider definitively rejected it
+//	" (verification inconclusive)" the check ran but gave no answer
+//
+// Nothing is added for a finding with no verification status, nor for an
+// unknown status whose reason is "disabled" or "no_provider" (it was never
+// checked, so there is nothing to report). The suffix is one of these fixed
+// phrases and never carries Metadata text.
 //
 // This is the only place a finding's text is composed for humans. It uses
-// only Message and Redacted and never raw content, so every surface that
-// goes through it shows findings redacted exactly the same way.
+// only Message, Redacted, Verification and the verification reason code and
+// never raw content, so every surface that goes through it shows findings
+// redacted exactly the same way.
 func FindingSummary(f finding.Finding) string {
-	if f.Redacted == "" {
-		return f.Message
+	s := f.Message
+	if f.Redacted != "" {
+		s += " [" + f.Redacted + "]"
 	}
-	return f.Message + " [" + f.Redacted + "]"
+	return s + verificationSuffix(f)
+}
+
+func verificationSuffix(f finding.Finding) string {
+	switch f.Verification {
+	case finding.VerificationVerified:
+		return " (verified live)"
+	case finding.VerificationUnverified:
+		return " (provider rejected it)"
+	case finding.VerificationUnknown:
+		switch f.Metadata["verification_reason"] {
+		case secrets.VerifyDisabled, secrets.VerifyNoProvider:
+			return ""
+		}
+		return " (verification inconclusive)"
+	}
+	return ""
 }
 
 // ShortRev abbreviates a commit id to its first 8 characters.

@@ -193,6 +193,11 @@ func resultProperties(f finding.Finding) map[string]string {
 	for k, v := range f.Metadata {
 		props[k] = v
 	}
+	// The provider's verdict on a credential; "verification_reason" arrives
+	// with the metadata above. Only secrets findings have one.
+	if f.Verification != finding.VerificationNone {
+		props["verification"] = string(f.Verification)
+	}
 	return props
 }
 

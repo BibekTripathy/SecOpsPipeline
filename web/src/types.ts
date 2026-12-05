@@ -51,6 +51,10 @@ export interface Finding {
   scanner: string
   location: string
   summary: string
+  /** The provider's verdict on a credential; absent for findings without one. */
+  verification?: 'verified' | 'unverified' | 'unknown'
+  /** Fixed reason code behind the verdict (e.g. provider, error, disabled). */
+  verification_reason?: string
 }
 
 export type HoldState = 'pending' | 'approved' | 'rejected' | 'expired'

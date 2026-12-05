@@ -115,7 +115,7 @@ dashboard:
 scan:
   workers: 4
   timeout: 1m
-upstream:
+%[7]supstream:
   forward_retry_interval: 1s
 repos:
   %[5]s:
@@ -139,6 +139,25 @@ func newServeFixture(t *testing.T) *ServeFixture {
 // body; "" uses no policy file, i.e. the gateway's built-in default policy.
 func newServeFixtureWithPolicy(t *testing.T, policyYAML string) *ServeFixture {
 	t.Helper()
+	return newServeFixtureWithOptions(t, serveOptions{Policy: policyYAML})
+}
+
+// serveOptions are the knobs of newServeFixtureWithOptions. The zero value is
+// "built-in default policy, nothing extra in the config".
+type serveOptions struct {
+	// Policy is the policy file body; "" uses no policy file.
+	Policy string
+	// ScanExtra is YAML placed under the config's scan: key, every line
+	// indented by two spaces and ending in a newline (for example a
+	// "  verify:" block).
+	ScanExtra string
+}
+
+// newServeFixtureWithOptions is the general constructor behind
+// newServeFixture and newServeFixtureWithPolicy.
+func newServeFixtureWithOptions(t *testing.T, opts serveOptions) *ServeFixture {
+	t.Helper()
+	policyYAML := opts.Policy
 	requireGit(t)
 
 	dir := t.TempDir()
@@ -163,7 +182,7 @@ func newServeFixtureWithPolicy(t *testing.T, policyYAML string) *ServeFixture {
 		writeFile(t, policyPath, policyYAML)
 	}
 	writeFile(t, f.ConfigPath, fmt.Sprintf(serveConfigTmpl,
-		f.GitAddr, f.AdminAddr, f.DataDir, policyPath, ServeRepoName, f.UpstreamPath))
+		f.GitAddr, f.AdminAddr, f.DataDir, policyPath, ServeRepoName, f.UpstreamPath, opts.ScanExtra))
 
 	// Users and tokens through the real CLI, same config as serve.
 	f.cli(t, "user", "-create", "alice")

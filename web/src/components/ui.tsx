@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { ApiError } from '../api'
-import type { Severity } from '../types'
+import type { Finding, Severity } from '../types'
 
 const SEVERITY_CLASS: Record<Severity, string> = {
   critical: 'bg-red-700 text-white',
@@ -24,6 +24,35 @@ export function SeverityBadge({ severity }: { severity: Severity | null }) {
       {severity}
     </span>
   )
+}
+
+/**
+ * What the credential's provider said about a finding. The title carries the
+ * reason code (a fixed server-side enum, never secret text). Unknown with
+ * "disabled" or "no_provider" means it was never checked; no status at all
+ * (not a credential finding) renders an empty cell.
+ */
+export function VerificationBadge({ verification, reason }: Pick<Finding, 'verification'> & { reason?: string }) {
+  if (!verification) return null
+  const title = reason ? `verification: ${verification} (${reason})` : `verification: ${verification}`
+  const base = 'inline-block rounded px-2 py-0.5 text-xs font-semibold'
+  switch (verification) {
+    case 'verified':
+      return <span title={title} className={`${base} bg-red-700 text-white`}>verified live</span>
+    case 'unverified':
+      return (
+        <span title={title} className={`${base} bg-slate-200 text-slate-800 dark:bg-slate-700 dark:text-slate-100`}>
+          provider rejected
+        </span>
+      )
+    case 'unknown':
+      if (reason === 'disabled' || reason === 'no_provider') {
+        return <span title={title} className="text-xs text-slate-500">not checked</span>
+      }
+      return <span title={title} className={`${base} bg-amber-300 text-amber-950`}>inconclusive</span>
+    default:
+      return null
+  }
 }
 
 export function PageTitle({ children }: { children: ReactNode }) {

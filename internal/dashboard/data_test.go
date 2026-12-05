@@ -367,6 +367,74 @@ func TestHoldDetail(t *testing.T) {
 	}
 }
 
+// A held push's findings carry the provider's verdict as server-generated
+// enum values; findings without a status omit the fields. The response guard
+// must let all of it through.
+func TestHoldDetailShowsVerification(t *testing.T) {
+	d := newDataFixture(t, 24*time.Hour)
+	mk := func(rule string, v finding.Verification, reason string) finding.Finding {
+		f := finding.Finding{
+			RuleID: rule, Scanner: "secrets", Severity: finding.SeverityHigh,
+			Message: rule + " committed", File: "a.txt", Line: 1, Redacted: maskedAWSKey, Verification: v,
+		}
+		if reason != "" {
+			f.Metadata = map[string]string{"verification_reason": reason}
+		}
+		return f
+	}
+	d.addHold("pv", holdRepo, "refs/heads/main", gitZero, d.commits[2], time.Hour,
+		mk("github-token", finding.VerificationVerified, "provider"),
+		mk("slack-token", finding.VerificationUnverified, "provider"),
+		mk("aws-access-key-id", finding.VerificationUnknown, "error"),
+		mk("generic-assigned-secret", finding.VerificationUnknown, "disabled"),
+		finding.Finding{RuleID: "dockerfile-root", Scanner: "iac", Severity: finding.SeverityMedium, Message: "runs as root"},
+	)
+	rr := d.as("rita", nil).get("/api/holds/pv")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("detail = %d: %s", rr.Code, rr.Body)
+	}
+	var h struct {
+		Findings []struct {
+			RuleID             string `json:"rule_id"`
+			Summary            string
+			Verification       *string `json:"verification"`
+			VerificationReason *string `json:"verification_reason"`
+		}
+	}
+	decode(t, rr, &h)
+	want := []struct{ rule, ver, reason, suffix string }{
+		{"github-token", "verified", "provider", " (verified live)"},
+		{"slack-token", "unverified", "provider", " (provider rejected it)"},
+		{"aws-access-key-id", "unknown", "error", " (verification inconclusive)"},
+		{"generic-assigned-secret", "unknown", "disabled", ""},
+		{"dockerfile-root", "", "", ""},
+	}
+	if len(h.Findings) != len(want) {
+		t.Fatalf("findings = %+v", h.Findings)
+	}
+	for i, w := range want {
+		f := h.Findings[i]
+		if f.RuleID != w.rule {
+			t.Fatalf("finding %d is %s, want %s", i, f.RuleID, w.rule)
+		}
+		if w.ver == "" {
+			if f.Verification != nil || f.VerificationReason != nil {
+				t.Errorf("%s: fields present for a finding with no status: %v %v", w.rule, f.Verification, f.VerificationReason)
+			}
+			continue
+		}
+		if f.Verification == nil || *f.Verification != w.ver || f.VerificationReason == nil || *f.VerificationReason != w.reason {
+			t.Errorf("%s: verification/reason = %v/%v, want %s/%s", w.rule, f.Verification, f.VerificationReason, w.ver, w.reason)
+		}
+		if !strings.HasSuffix(f.Summary, w.suffix) {
+			t.Errorf("%s: summary %q lacks suffix %q", w.rule, f.Summary, w.suffix)
+		}
+	}
+	if strings.Contains(rr.Body.String(), "response withheld") {
+		t.Error("guard withheld the response")
+	}
+}
+
 func TestCommitSubjectWithheldWhenFindingPointsAtMessage(t *testing.T) {
 	d := newDataFixture(t, 0)
 	d.mainHold()

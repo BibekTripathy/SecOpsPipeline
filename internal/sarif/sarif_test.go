@@ -88,3 +88,27 @@ func TestSecretIsOnlyEverPresentRedacted(t *testing.T) {
 		t.Error("SARIF report lost the redacted excerpt")
 	}
 }
+
+func TestVerificationProperties(t *testing.T) {
+	log := Build([]finding.Finding{
+		{RuleID: "github-token", Scanner: "secrets", Severity: finding.SeverityCritical,
+			Message: "token", File: "a.txt", Line: 1, Verification: finding.VerificationVerified,
+			Metadata: map[string]string{"verification_reason": "provider"}},
+		{RuleID: "slack-token", Scanner: "secrets", Severity: finding.SeverityMedium,
+			Message: "token", File: "b.txt", Line: 1, Verification: finding.VerificationUnknown,
+			Metadata: map[string]string{"verification_reason": "disabled"}},
+		{RuleID: "dockerfile-root", Scanner: "iac", Severity: finding.SeverityMedium, Message: "root", File: "Dockerfile", Line: 1},
+	}, "test", nil)
+	rs := log.Runs[0].Results
+	if p := rs[0].Properties; p["verification"] != "verified" || p["verification_reason"] != "provider" {
+		t.Errorf("verified finding properties = %v", p)
+	}
+	if p := rs[1].Properties; p["verification"] != "unknown" || p["verification_reason"] != "disabled" {
+		t.Errorf("unknown finding properties = %v", p)
+	}
+	for _, k := range []string{"verification", "verification_reason"} {
+		if _, ok := rs[2].Properties[k]; ok {
+			t.Errorf("iac finding has %s", k)
+		}
+	}
+}

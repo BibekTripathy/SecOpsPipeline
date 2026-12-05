@@ -9,6 +9,7 @@ import (
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/auth"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
@@ -97,5 +98,61 @@ func TestResolveReviewer(t *testing.T) {
 	}
 	if _, err := ResolveReviewer(ctx, db, "nobody"); err == nil || err.Error() != `no such user "nobody"` {
 		t.Errorf("unknown user: err = %v", err)
+	}
+}
+
+func TestFindingSummaryVerification(t *testing.T) {
+	const (
+		suffixLive     = " (verified live)"
+		suffixRejected = " (provider rejected it)"
+		suffixUnsure   = " (verification inconclusive)"
+	)
+	tests := []struct {
+		name   string
+		v      finding.Verification
+		reason string
+		want   string
+	}{
+		{"none", finding.VerificationNone, "", ""},
+		{"none with stray reason", finding.VerificationNone, "provider", ""},
+		{"verified provider", finding.VerificationVerified, secrets.VerifyProvider, suffixLive},
+		{"verified cached", finding.VerificationVerified, secrets.VerifyCached, suffixLive},
+		{"unverified provider", finding.VerificationUnverified, secrets.VerifyProvider, suffixRejected},
+		{"unverified cached", finding.VerificationUnverified, secrets.VerifyCached, suffixRejected},
+		{"unknown disabled", finding.VerificationUnknown, secrets.VerifyDisabled, ""},
+		{"unknown no_provider", finding.VerificationUnknown, secrets.VerifyNoProvider, ""},
+		{"unknown error", finding.VerificationUnknown, secrets.VerifyError, suffixUnsure},
+		{"unknown timeout", finding.VerificationUnknown, secrets.VerifyTimeout, suffixUnsure},
+		{"unknown rate_limited", finding.VerificationUnknown, secrets.VerifyRateLimited, suffixUnsure},
+		{"unknown push_cap", finding.VerificationUnknown, secrets.VerifyPushCap, suffixUnsure},
+		{"unknown push_deadline", finding.VerificationUnknown, secrets.VerifyPushDeadline, suffixUnsure},
+		{"unknown missing_pair", finding.VerificationUnknown, secrets.VerifyMissingPair, suffixUnsure},
+		{"unknown no reason", finding.VerificationUnknown, "", suffixUnsure},
+	}
+	for _, redacted := range []string{"", "ghp_****abcd"} {
+		for _, tc := range tests {
+			f := finding.Finding{Message: "msg", Redacted: redacted, Verification: tc.v}
+			base := "msg"
+			if redacted != "" {
+				base = "msg [" + redacted + "]"
+			}
+			if tc.reason != "" {
+				// The reason code and unrelated metadata must never leak into the text.
+				f.Metadata = map[string]string{"verification_reason": tc.reason, "raw": "METADATA-MARKER"}
+			}
+			got := FindingSummary(f)
+			if got != base+tc.want {
+				t.Errorf("%s (redacted=%q): %q, want %q", tc.name, redacted, got, base+tc.want)
+			}
+			if strings.Contains(got, "METADATA-MARKER") {
+				t.Errorf("%s: metadata leaked into %q", tc.name, got)
+			}
+		}
+	}
+	// A reason that is not one of the codes still yields only the fixed phrase.
+	f := finding.Finding{Message: "m", Verification: finding.VerificationUnknown,
+		Metadata: map[string]string{"verification_reason": "SOMETHING-ELSE"}}
+	if got := FindingSummary(f); got != "m"+suffixUnsure {
+		t.Errorf("odd reason: %q", got)
 	}
 }

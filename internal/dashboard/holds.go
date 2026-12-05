@@ -49,6 +49,12 @@ type findingView struct {
 	Scanner  string `json:"scanner"`
 	Location string `json:"location"`
 	Summary  string `json:"summary"`
+	// Verification is the provider's verdict on a credential ("verified",
+	// "unverified" or "unknown") and VerificationReason the fixed reason
+	// code behind it. Both are server-generated enums, never secret text,
+	// and are omitted for findings that have no status.
+	Verification       string `json:"verification,omitempty"`
+	VerificationReason string `json:"verification_reason,omitempty"`
 }
 
 // holdDetail is GET /api/holds/{id}.
@@ -93,13 +99,18 @@ func (s *Server) expiresAt(h store.HeldPush) *string {
 func findingViews(fs []finding.Finding) []findingView {
 	out := make([]findingView, 0, len(fs))
 	for _, f := range fs {
-		out = append(out, findingView{
+		v := findingView{
 			Severity: f.Severity.String(),
 			RuleID:   f.RuleID,
 			Scanner:  f.Scanner,
 			Location: gateway.FindingLocation(f),
 			Summary:  gateway.FindingSummary(f),
-		})
+		}
+		if f.Verification != finding.VerificationNone {
+			v.Verification = string(f.Verification)
+			v.VerificationReason = f.Metadata["verification_reason"]
+		}
+		out = append(out, v)
 	}
 	return out
 }
