@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,8 +91,8 @@ func TestShowHeldGolden(t *testing.T) {
 		"  low       low-none                     -\n" +
 		"            no location [x****y]\n" +
 		"\nwhy it was held:\n  - rule \"any-secret\" -> hold\n" +
-		"\napprove with:  gateway review -approve p1 -as <you>\n" +
-		"reject with:   gateway review -reject  p1 -as <you>\n"
+		"\napprove with:  gateway review -approve p1 -as <you> -note \"<why>\"\n" +
+		"reject with:   gateway review -reject  p1 -as <you> -note \"<why>\"\n"
 	if got != want {
 		t.Errorf("showHeld output changed.\n got: %q\nwant: %q", got, want)
 	}
@@ -103,8 +104,8 @@ func TestShowHeldGolden(t *testing.T) {
 	want = "push     p2\nrepo     acme/web\nref      refs/heads/dev\n" +
 		"commits  ..ccc\nactor    dev\nstate    pending\nwaiting  just now\n\n" +
 		"no findings recorded\n" +
-		"\napprove with:  gateway review -approve p2 -as <you>\n" +
-		"reject with:   gateway review -reject  p2 -as <you>\n"
+		"\napprove with:  gateway review -approve p2 -as <you> -note \"<why>\"\n" +
+		"reject with:   gateway review -reject  p2 -as <you> -note \"<why>\"\n"
 	if got != want {
 		t.Errorf("showHeld (no findings) output changed.\n got: %q\nwant: %q", got, want)
 	}
@@ -121,5 +122,22 @@ func TestListHeldGolden(t *testing.T) {
 		"p1  acme/api  refs/heads/main  dev    4         3h\n"
 	if got != want {
 		t.Errorf("listHeld output changed.\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// -note is required with -approve and -reject, and the mistake is reported
+// before the config is read or anything is opened (the config path here does
+// not exist, so reaching it would give a different error).
+func TestReviewRequiresNote(t *testing.T) {
+	for _, flag := range []string{"-approve", "-reject"} {
+		for _, args := range [][]string{
+			{"-config", "/nonexistent.yaml", flag, "p1", "-as", "alice"},
+			{"-config", "/nonexistent.yaml", flag, "p1", "-as", "alice", "-note", "   "},
+		} {
+			err := runReview(args)
+			if err == nil || !strings.Contains(err.Error(), "-note is required") {
+				t.Errorf("runReview(%v) error = %v, want a -note is required error", args, err)
+			}
+		}
 	}
 }

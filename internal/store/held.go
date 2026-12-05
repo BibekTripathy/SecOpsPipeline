@@ -112,12 +112,40 @@ func (db *DB) ListHeldPushes(ctx context.Context, state HeldState) ([]HeldPush, 
 	return out, rows.Err()
 }
 
+// ErrCommitFailed marks a ResolveHeldPushWith whose callback succeeded but
+// whose COMMIT did not: whatever the callback recorded outside the
+// database (an audit entry) now claims a decision the row does not hold.
+var ErrCommitFailed = errors.New("commit failed after the decision was recorded")
+
 // ResolveHeldPush moves a pending push to a terminal state.
 //
 // The update is conditional on the push still being pending, so two
 // reviewers acting at once cannot both believe they decided it: the
 // second gets ErrNotFound rather than silently overwriting the first.
 func (db *DB) ResolveHeldPush(ctx context.Context, id string, state HeldState, byUserID, note string) error {
+	return db.ResolveHeldPushWith(ctx, id, state, byUserID, note, nil)
+}
+
+// ResolveHeldPushWith is ResolveHeldPush with a step that must succeed
+// before the decision becomes visible.
+//
+// The push is claimed inside a transaction, inTx runs while that
+// transaction is open (holding the claim, so no one else can resolve the
+// push meanwhile), and only then is it committed. If inTx fails the
+// transaction is rolled back, the push stays pending and inTx's error is
+// returned unchanged. The reviewer uses this to write the audit entry:
+// a decision that cannot be recorded must not take effect.
+//
+// If the claim affects no rows (already resolved, or no such push) it
+// returns ErrNotFound without calling inTx, so nothing is recorded for a
+// decision that did not happen.
+//
+// Remaining edge: if COMMIT itself fails after inTx succeeded, the error
+// wraps ErrCommitFailed; the audit log then says "decided" while the row
+// is still pending. That is rare (the claim already held the write lock)
+// and the safe direction: nothing was released, and a retry just records
+// a second entry. Callers should log it loudly.
+func (db *DB) ResolveHeldPushWith(ctx context.Context, id string, state HeldState, byUserID, note string, inTx func() error) error {
 	if state != HeldApproved && state != HeldRejected && state != HeldExpired {
 		return fmt.Errorf("cannot resolve a push to state %q", state)
 	}
@@ -127,7 +155,13 @@ func (db *DB) ResolveHeldPush(ctx context.Context, id string, state HeldState, b
 		resolver = byUserID
 	}
 
-	res, err := db.sql.ExecContext(ctx,
+	tx, err := db.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("resolve held push %s: %w", id, err)
+	}
+	defer tx.Rollback() // no-op once committed
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE held_pushes
 		    SET state = ?, resolved_at = ?, resolved_by = ?, resolution_note = ?
 		  WHERE id = ? AND state = ?`,
@@ -139,15 +173,20 @@ func (db *DB) ResolveHeldPush(ctx context.Context, id string, state HeldState, b
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if inTx != nil {
+		if err := inTx(); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("resolve held push %s: %w: %v", id, ErrCommitFailed, err)
+	}
 	return nil
 }
 
-// ExpireHeldPushes marks pending pushes older than age as expired and
-// returns them, so their quarantine repositories can be reclaimed.
-//
-// Without this a held push nobody reviews keeps a quarantine repository
-// on disk forever.
-func (db *DB) ExpireHeldPushes(ctx context.Context, age time.Duration) ([]HeldPush, error) {
+// PendingHeldPushesOlderThan returns pending pushes created more than age
+// ago, without changing them.
+func (db *DB) PendingHeldPushesOlderThan(ctx context.Context, age time.Duration) ([]HeldPush, error) {
 	cutoff := time.Now().UTC().Add(-age)
 
 	rows, err := db.sql.QueryContext(ctx,
@@ -156,17 +195,26 @@ func (db *DB) ExpireHeldPushes(ctx context.Context, age time.Duration) ([]HeldPu
 	if err != nil {
 		return nil, fmt.Errorf("find expired held pushes: %w", err)
 	}
+	defer rows.Close()
 	var stale []HeldPush
 	for rows.Next() {
 		h, err := scanHeldRows(rows)
 		if err != nil {
-			rows.Close()
 			return nil, err
 		}
 		stale = append(stale, h)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	return stale, rows.Err()
+}
+
+// ExpireHeldPushes marks pending pushes older than age as expired and
+// returns them, so their quarantine repositories can be reclaimed.
+//
+// Without this a held push nobody reviews keeps a quarantine repository
+// on disk forever.
+func (db *DB) ExpireHeldPushes(ctx context.Context, age time.Duration) ([]HeldPush, error) {
+	stale, err := db.PendingHeldPushesOlderThan(ctx, age)
+	if err != nil {
 		return nil, err
 	}
 

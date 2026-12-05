@@ -161,3 +161,38 @@ func TestHeldPushNotFound(t *testing.T) {
 		t.Errorf("err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestResolveHeldPushWithRollsBackWhenCallbackFails(t *testing.T) {
+	db, ctx := testDB(t)
+	heldFixture(t, db, ctx, "p1")
+
+	boom := errors.New("audit down")
+	err := db.ResolveHeldPushWith(ctx, "p1", HeldApproved, "", "n", func() error { return boom })
+	if !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the callback's error", err)
+	}
+	got, _ := db.HeldPushByID(ctx, "p1")
+	if got.State != HeldPending {
+		t.Errorf("state = %q, want pending after rollback", got.State)
+	}
+	// And it can still be resolved afterwards.
+	if err := db.ResolveHeldPushWith(ctx, "p1", HeldApproved, "", "n", func() error { return nil }); err != nil {
+		t.Errorf("resolve after rollback: %v", err)
+	}
+}
+
+func TestResolveHeldPushWithSkipsCallbackWhenAlreadyResolved(t *testing.T) {
+	db, ctx := testDB(t)
+	heldFixture(t, db, ctx, "p1")
+	if err := db.ResolveHeldPush(ctx, "p1", HeldRejected, "", "first"); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	err := db.ResolveHeldPushWith(ctx, "p1", HeldApproved, "", "second", func() error { called = true; return nil })
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v, want ErrNotFound", err)
+	}
+	if called {
+		t.Error("callback ran for a push that was not claimed")
+	}
+}

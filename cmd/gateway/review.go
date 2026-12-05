@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
@@ -20,9 +21,14 @@ func runReview(args []string) error {
 	reject := fs.String("reject", "", "reject a held push")
 	expire := fs.Duration("expire", 0, "expire pending pushes older than this")
 	as := fs.String("as", "", "username of the reviewer making the decision")
-	note := fs.String("note", "", "reason recorded with the decision")
+	note := fs.String("note", "", "why the push is approved or rejected (required with -approve and -reject)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	// Checked before anything is opened, so the mistake is reported at once.
+	if (*approve != "" || *reject != "") && strings.TrimSpace(*note) == "" {
+		return fmt.Errorf("-note is required with -approve and -reject: say why the push is approved or rejected")
 	}
 
 	ctx := context.Background()
@@ -58,7 +64,7 @@ func runReview(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := r.Approve(ctx, *approve, rev.ID, *note); err != nil {
+		if err := r.Approve(ctx, *approve, rev, "cli", *note); err != nil {
 			return err
 		}
 		fmt.Printf("approved %s and forwarded it upstream\n", *approve)
@@ -68,7 +74,7 @@ func runReview(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := r.Reject(ctx, *reject, rev.ID, *note); err != nil {
+		if err := r.Reject(ctx, *reject, rev, "cli", *note); err != nil {
 			return err
 		}
 		fmt.Printf("rejected %s; nothing was forwarded\n", *reject)
@@ -130,7 +136,7 @@ func showHeld(ctx context.Context, r *gateway.Reviewer, id string) error {
 			fmt.Printf("  - %s\n", reason)
 		}
 	}
-	fmt.Printf("\napprove with:  gateway review -approve %s -as <you>\n", h.ID)
-	fmt.Printf("reject with:   gateway review -reject  %s -as <you>\n", h.ID)
+	fmt.Printf("\napprove with:  gateway review -approve %s -as <you> -note \"<why>\"\n", h.ID)
+	fmt.Printf("reject with:   gateway review -reject  %s -as <you> -note \"<why>\"\n", h.ID)
 	return nil
 }

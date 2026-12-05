@@ -293,6 +293,11 @@ func (h *harness) pendingReviews(t *testing.T) []store.HeldPush {
 	return held
 }
 
+// identity is the harness user as a reviewer would be identified.
+func (h *harness) identity() gateway.ReviewerIdentity {
+	return gateway.ReviewerIdentity{ID: h.userID, Username: "alice"}
+}
+
 // reviewer builds a Reviewer against this harness, as the CLI would.
 func (h *harness) reviewer(t *testing.T) *gateway.Reviewer {
 	t.Helper()

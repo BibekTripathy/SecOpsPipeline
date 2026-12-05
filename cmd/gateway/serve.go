@@ -356,10 +356,13 @@ func runHoldExpiry(ctx context.Context, cfg *config.Config, db *store.DB,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// An audit failure leaves the remaining holds pending (the
+			// decision could not be recorded, so it must not happen); the
+			// next tick retries them.
 			stale, err := reviewer.Expire(ctx, cfg.HoldExpiry)
 			if err != nil {
-				log.Error("expire held pushes", "error", err)
-				continue
+				log.Error("expire held pushes: holds left pending, will retry next tick",
+					"error", err, "expired_before_failure", len(stale))
 			}
 			if len(stale) > 0 {
 				log.Info("expired held pushes nobody reviewed",

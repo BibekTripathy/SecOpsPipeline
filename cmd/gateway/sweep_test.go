@@ -109,8 +109,9 @@ func TestSweepKeepsEverythingReferencedAndRemovesOrphans(t *testing.T) {
 
 	// The held push can still be approved (and its directory is then
 	// reclaimed by the normal path).
-	r := &gateway.Reviewer{Config: ob.Config, DB: db, Pusher: &upstream.Pusher{}}
-	if err := r.Approve(ctx, held.ID, "", "ok"); err != nil {
+	r := &gateway.Reviewer{Config: ob.Config, DB: db, Audit: ob.Audit, Pusher: &upstream.Pusher{}}
+	who := gateway.ReviewerIdentity{ID: user.ID, Username: user.Username}
+	if err := r.Approve(ctx, held.ID, who, "test", "ok"); err != nil {
 		t.Fatalf("approve after sweep: %v", err)
 	}
 	if got := gitOut(t, upstreamDir, "rev-parse", "refs/heads/held"); got != heldRev {

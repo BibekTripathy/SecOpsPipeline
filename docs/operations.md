@@ -227,6 +227,17 @@ Editing or removing a past entry breaks the chain, and `-verify` names the
 first entry that does not match. Review decisions are appended too, so the
 trail shows **who released a held push**, not merely that it was held.
 
+A review decision is one entry whose verdict is `approved`, `rejected` or
+`expired`. The actor is the reviewer's **username** (`system` for expiry), and
+`reasons` carries `review: <verdict>`, `note: <why>` (required for approve and
+reject) and `via: <channel>`, for example `cli`. Like pushes, review decisions
+fail closed: the entry is written while the database change is still
+uncommitted, so if the log cannot be written the decision is rolled back, the
+hold stays pending and nothing is forwarded or cleaned up. The one gap is a
+database `COMMIT` that fails after the entry was written: the log then says
+decided while the hold is still pending. That is logged as an error; the safe
+direction, since nothing was released, and the reviewer can decide again.
+
 After a release, forwarding adds one entry per ref: verdict `forwarded` when
 the ref landed upstream, or `forward_failed` with the attempt number and the
 error in `reasons`.

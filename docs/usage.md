@@ -198,8 +198,8 @@ why it was held:
   - rule "unverified-secret-needs-review" -> hold (1 finding(s))
   - rule "risky-infrastructure-change" -> hold (1 finding(s))
 
-approve with:  gateway review -approve 3adacafc974f035c -as <you>
-reject with:   gateway review -reject  3adacafc974f035c -as <you>
+approve with:  gateway review -approve 3adacafc974f035c -as <you> -note "<why>"
+reject with:   gateway review -reject  3adacafc974f035c -as <you> -note "<why>"
 ```
 
 ```sh
@@ -207,12 +207,24 @@ gateway review -approve 3adacafc974f035c -as alice -note "accepted, rotating Fri
 gateway review -reject  3adacafc974f035c -as alice -note "rotate the key first"
 ```
 
-Four properties that matter:
+> **Breaking change: `-note` is now required** with `-approve` and `-reject`.
+> A decision with no reason is worth little in an audit trail. Without a note
+> (or with a blank one) the command fails before it opens anything, and so does
+> any other front end, since the rule lives in the reviewer itself. Expiry
+> needs no note.
+
+Five properties that matter:
 
 - **Approval forwards the exact objects that were scanned**, not a re-push the
   developer might have changed in between.
 - **`-as` is required.** An unattributable approval is worth very little in an
-  audit log. The decision is appended to the hash chain.
+  audit log. The decision is appended to the hash chain under your username,
+  with your note and the channel you used (`via: cli`).
+- **The decision is recorded or it does not happen.** The audit entry is
+  written before the decision is committed. If the audit log cannot be written
+  you get an error saying the decision was not recorded and nothing changed;
+  the push stays pending and nothing is forwarded. Fix the log's storage and
+  run the command again.
 - **Resolution is conditional on the push still being pending**, so two
   reviewers cannot both believe they decided it. The second gets an error.
 - **It works after a restart.** The reviewer talks to the database, disk and
@@ -231,6 +243,9 @@ by hand:
 gateway review -expire 168h
 ```
 
+Expiry is audited too (actor `system`). If the audit log cannot be written the
+holds stay pending, `gateway serve` logs an error and the next check retries.
+
 ---
 
 ## CLI reference
@@ -245,8 +260,8 @@ gateway review -expire 168h
 | `gateway token -revoke <token-id>` | revoke a token |
 | `gateway review -list` | list pushes awaiting review |
 | `gateway review -show <id>` | show one held push in full |
-| `gateway review -approve <id> -as <user> [-note ...]` | approve and forward |
-| `gateway review -reject <id> -as <user> [-note ...]` | reject; nothing forwarded |
+| `gateway review -approve <id> -as <user> -note <why>` | approve and forward (`-note` required) |
+| `gateway review -reject <id> -as <user> -note <why>` | reject; nothing forwarded (`-note` required) |
 | `gateway review -expire <duration>` | expire pending pushes older than this |
 | `gateway retry [-push <id>] [-all]` | retry released pushes the upstream has not accepted yet |
 | `gateway policy -check <file>` | validate a policy file |

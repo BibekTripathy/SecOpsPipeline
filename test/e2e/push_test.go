@@ -297,7 +297,7 @@ func TestApprovingHeldPushForwardsTheScannedObjects(t *testing.T) {
 	}
 
 	reviewer := h.reviewer(t)
-	if err := reviewer.Approve(context.Background(), held[0].ID, h.userID, "accepted risk"); err != nil {
+	if err := reviewer.Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted risk"); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
@@ -317,7 +317,7 @@ func TestRejectingHeldPushForwardsNothing(t *testing.T) {
 
 	held := h.pendingReviews(t)
 	reviewer := h.reviewer(t)
-	if err := reviewer.Reject(context.Background(), held[0].ID, h.userID, "rotate it"); err != nil {
+	if err := reviewer.Reject(context.Background(), held[0].ID, h.identity(), "test", "rotate it"); err != nil {
 		t.Fatalf("Reject: %v", err)
 	}
 
@@ -340,10 +340,10 @@ func TestHeldPushCannotBeApprovedTwice(t *testing.T) {
 	reviewer := h.reviewer(t)
 	ctx := context.Background()
 
-	if err := reviewer.Approve(ctx, held[0].ID, h.userID, "first"); err != nil {
+	if err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "first"); err != nil {
 		t.Fatalf("first approve: %v", err)
 	}
-	if err := reviewer.Approve(ctx, held[0].ID, h.userID, "second"); err == nil {
+	if err := reviewer.Approve(ctx, held[0].ID, h.identity(), "test", "second"); err == nil {
 		t.Error("the second approval should have been refused")
 	}
 }
@@ -356,7 +356,7 @@ func TestReviewDecisionIsAudited(t *testing.T) {
 	h.push("main")
 
 	held := h.pendingReviews(t)
-	if err := h.reviewer(t).Approve(context.Background(), held[0].ID, h.userID, "accepted"); err != nil {
+	if err := h.reviewer(t).Approve(context.Background(), held[0].ID, h.identity(), "test", "accepted"); err != nil {
 		t.Fatalf("Approve: %v", err)
 	}
 
