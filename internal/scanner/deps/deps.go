@@ -115,6 +115,19 @@ func NewDefault() *Scanner {
 
 func (s *Scanner) Name() string { return "deps" }
 
+// Manifest is a manifest that has already been read, for callers that
+// have files rather than a push (the local `gateway scan`).
+type Manifest struct {
+	Path string
+	// Content is nil when the file was larger than the limit and so was
+	// not read; Size is always its true size.
+	Content []byte
+	Size    int64
+}
+
+// Handles reports whether a parser exists for a manifest's base filename.
+func (s *Scanner) Handles(base string) bool { return s.parserFor(base) != nil }
+
 // Scan parses every changed manifest and reports vulnerabilities in the
 // packages it finds.
 func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Finding, error) {
@@ -122,10 +135,34 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 		return nil, nil
 	}
 
-	pkgs, skips, err := s.collect(ctx, t)
-	if err != nil {
-		return skips, err
+	// Only changed manifests are read, so the cost of a scan tracks the
+	// size of the change rather than the size of the project: a push that
+	// does not touch dependencies costs one map lookup per file and no
+	// network call.
+	max := t.Limit("deps", s.MaxManifestBytes)
+	var manifests []Manifest
+	for _, f := range t.Files {
+		if f.Blob == "" || !s.Handles(path.Base(f.Path)) {
+			continue
+		}
+		content, size, err := t.ReadFileSized(ctx, f, max)
+		if err != nil {
+			return nil, err
+		}
+		manifests = append(manifests, Manifest{Path: f.Path, Content: content, Size: size})
 	}
+	return s.ScanManifests(ctx, manifests, max)
+}
+
+// ScanManifests checks manifests that were read by the caller. max is the
+// size limit in force (zero or less means none); a manifest over it is
+// reported as skipped, never parsed in part.
+func (s *Scanner) ScanManifests(ctx context.Context, manifests []Manifest, max int64) ([]finding.Finding, error) {
+	if s.Client == nil {
+		return nil, nil
+	}
+
+	pkgs, skips := s.collect(manifests, max)
 	if len(pkgs) == 0 {
 		return skips, nil
 	}
@@ -168,48 +205,36 @@ func (s *Scanner) Scan(ctx context.Context, t *scanner.Target) ([]finding.Findin
 	return out, nil
 }
 
-// collect parses the manifests this push touched, and returns a notice for
-// each one it could not.
-//
-// Only changed manifests are read, so the cost of a scan tracks the size
-// of the change rather than the size of the project: a push that does not
-// touch dependencies costs one map lookup per file and no network call.
-func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, []finding.Finding, error) {
+// collect parses the manifests, and returns a notice for each one it could
+// not.
+func (s *Scanner) collect(manifests []Manifest, max int64) ([]Package, []finding.Finding) {
 	var (
 		pkgs  []Package
 		skips []finding.Finding
 	)
 	seen := map[string]bool{}
-	max := t.Limit("deps", s.MaxManifestBytes)
 
-	for _, f := range t.Files {
-		if f.Blob == "" {
-			continue
-		}
-		parser := s.parserFor(path.Base(f.Path))
+	for _, m := range manifests {
+		parser := s.parserFor(path.Base(m.Path))
 		if parser == nil {
 			continue
 		}
-
-		content, size, err := t.ReadFileSized(ctx, f, max)
-		if err != nil {
-			return nil, skips, err
-		}
+		size := m.Size
 		if max > 0 && size > max {
-			skips = append(skips, finding.NewSkip("deps", f.Path, ReasonTooLarge,
+			skips = append(skips, finding.NewSkip("deps", m.Path, ReasonTooLarge,
 				fmt.Sprintf("%d bytes exceeds the %d byte limit; the manifest was not parsed, so its dependencies were not checked", size, max),
 				size, 0))
 			continue
 		}
 
-		parsed, err := parser.Parse(f.Path, content)
+		parsed, err := parser.Parse(m.Path, m.Content)
 		if err != nil {
 			// A manifest the push is in the middle of editing may not
 			// parse. That is the developer's problem, not a reason to
 			// fail the whole scan and block on an unrelated rule -- but
 			// it is reported, because a manifest broken on purpose would
 			// otherwise hide its dependencies.
-			skips = append(skips, finding.NewSkip("deps", f.Path, ReasonUnparseable,
+			skips = append(skips, finding.NewSkip("deps", m.Path, ReasonUnparseable,
 				// The parser's error is left out: it can quote file content.
 				"the manifest could not be parsed, so its dependencies were not checked",
 				size, 0))
@@ -227,7 +252,7 @@ func (s *Scanner) collect(ctx context.Context, t *scanner.Target) ([]Package, []
 			pkgs = append(pkgs, p)
 		}
 	}
-	return pkgs, skips, nil
+	return pkgs, skips
 }
 
 func (s *Scanner) parserFor(base string) Parser {

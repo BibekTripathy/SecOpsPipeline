@@ -14,6 +14,7 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/gateway"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/policy"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/sarif"
+	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/deps"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/iac"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/scanner/secrets"
 	"time"
@@ -28,14 +29,17 @@ import (
 // and it is how the rules get exercised against this repository itself.
 //
 // It reads the filesystem rather than a git repository, so it does not
-// cover the commit-signature or dependency scanners, which need commits
-// and a network respectively.
+// cover the commit-signature scanner, which needs commits. The dependency
+// scanner needs a network, so it runs only with -deps.
 func runScan(args []string) error {
 	fs := flagSet("scan")
 	policyFile := fs.String("policy", "", "policy file to evaluate findings against")
 	baselineFile := fs.String("baseline", "", "baseline of accepted findings")
 	sarifOut := fs.String("sarif", "", "also write a SARIF report to this path")
 	quiet := fs.Bool("quiet", false, "print only the verdict line")
+	checkDeps := fs.Bool("deps", false, "also check dependency manifests (package-lock.json, go.mod, requirements.txt) against OSV; needs network access")
+	osvEndpoint := fs.String("osv-endpoint", deps.DefaultOSVEndpoint, "OSV API endpoint used by -deps")
+	osvTimeout := fs.Duration("osv-timeout", 0, "bound on the -deps OSV query (0 = the scanner's default)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,9 +65,26 @@ func runScan(args []string) error {
 		}
 	}
 
-	findings, scanned, err := scanPaths(paths, pol.Secrets, pol.IaC)
+	var dc *depsRun
+	if *checkDeps {
+		dc = newDepsRun(*osvEndpoint, *osvTimeout, pol.Dependencies.MaxFileBytes)
+	}
+
+	findings, scanned, err := scanPaths(paths, pol.Secrets, pol.IaC, dc)
 	if err != nil {
 		return err
+	}
+
+	// A failed OSV query is a scanner error, not a clean result: the
+	// policy's fail_closed decides, exactly as it does for a push.
+	scannerErrors := 0
+	if dc != nil {
+		depFindings, err := dc.scan(context.Background())
+		findings = append(findings, depFindings...)
+		if err != nil {
+			scannerErrors++
+			fmt.Fprintf(os.Stderr, "scan: dependency check failed: %v\n", err)
+		}
 	}
 
 	var suppressedCount int
@@ -73,7 +94,7 @@ func runScan(args []string) error {
 		findings = res.Reported
 	}
 
-	decision := pol.Evaluate(findings, 0)
+	decision := pol.Evaluate(findings, scannerErrors)
 
 	if !*quiet {
 		fmt.Print(gateway.Render("(local scan)", fmt.Sprintf("%d file(s)", scanned), findings, decision))
@@ -100,14 +121,58 @@ func runScan(args []string) error {
 	// A non-zero exit makes this usable as a pre-commit hook or a CI
 	// step without any extra glue.
 	if decision.Verdict == policy.Block {
-		return fmt.Errorf("%d finding(s) would block this push", len(findings))
+		return fmt.Errorf("%d finding(s) and %d scanner error(s) would block this push", len(findings), scannerErrors)
 	}
 	return nil
 }
 
+// depsRun gathers the dependency manifests found while walking, then checks
+// them in one OSV query, as the gateway does for a push.
+type depsRun struct {
+	scanner   *deps.Scanner
+	limit     int64
+	manifests []deps.Manifest
+}
+
+// newDepsRun builds the dependency scanner the way `gateway serve` does:
+// the OSV client, the three parsers, and the policy's size limit.
+func newDepsRun(endpoint string, timeout time.Duration, maxBytes int64) *depsRun {
+	client := deps.NewOSVClient(deps.NewMemoryCache())
+	client.Endpoint = endpoint
+	s := deps.New(client, deps.GoModParser{}, deps.RequirementsParser{}, deps.NpmLockParser{})
+	if timeout > 0 {
+		s.Timeout = timeout
+	}
+	limit := s.MaxManifestBytes
+	if maxBytes > 0 {
+		limit = maxBytes
+	}
+	return &depsRun{scanner: s, limit: limit}
+}
+
+// add reads a manifest in full, or only notes its size when it is over the
+// limit (a truncated lockfile must never be parsed).
+func (d *depsRun) add(rel, path string, size int64) error {
+	m := deps.Manifest{Path: rel, Size: size}
+	if size <= d.limit {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", rel, err)
+		}
+		m.Content, m.Size = content, int64(len(content))
+	}
+	d.manifests = append(d.manifests, m)
+	return nil
+}
+
+func (d *depsRun) scan(ctx context.Context) ([]finding.Finding, error) {
+	fs, err := d.scanner.ScanManifests(ctx, d.manifests, d.limit)
+	return stamp(fs, "deps"), err
+}
+
 // scanPaths walks the given paths and runs the filesystem-capable
-// scanners over each file.
-func scanPaths(paths []string, sp policy.SecretsPolicy, ip policy.ScannerLimits) ([]finding.Finding, int, error) {
+// scanners over each file. A non-nil dc also collects dependency manifests.
+func scanPaths(paths []string, sp policy.SecretsPolicy, ip policy.ScannerLimits, dc *depsRun) ([]finding.Finding, int, error) {
 	secretsScanner := secrets.New(nil)
 	// The same knobs the gateway reads from the repository's policy.
 	if sp.MaxFileBytes > 0 {
@@ -163,6 +228,12 @@ func scanPaths(paths []string, sp policy.SecretsPolicy, ip policy.ScannerLimits)
 				return nil
 			}
 			scanned++
+
+			if dc != nil && dc.scanner.Handles(d.Name()) {
+				if err := dc.add(rel, path, info.Size()); err != nil {
+					return err
+				}
+			}
 
 			out = append(out, stamp(secretsScanner.ScanFile(ctx, rel, content[:min(int64(len(content)), secretsMax)], info.Size()), "secrets")...)
 			if isIaC {

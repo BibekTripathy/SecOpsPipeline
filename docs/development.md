@@ -113,8 +113,18 @@ make scan
 ```
 
 The gateway should pass the checks it enforces on everyone else. This runs
-`bin/gateway scan` over the repository with
-[`.gateway-baseline.yaml`](../.gateway-baseline.yaml).
+`bin/gateway scan -deps` over the repository with
+[`.gateway-baseline.yaml`](../.gateway-baseline.yaml) and
+`configs/policy.example.yaml`. Besides the secrets and IaC rules it checks the
+dependency manifests — `go.mod` and `web/package-lock.json` (the frontend's
+lockfile; `node_modules` is skipped) — for known-vulnerable packages against
+the [OSV](https://osv.dev) API, so `make scan` needs network access to
+`api.osv.dev`. If OSV cannot be reached the policy's `fail_closed` applies and
+the scan fails, rather than passing unchecked.
+
+It also runs in CI (the `self-scan` job in
+[`ci.yml`](../.github/workflows/ci.yml)), so a pull request that adds a
+vulnerable dependency, or a secret, fails.
 
 It found two real bugs:
 

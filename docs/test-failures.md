@@ -173,3 +173,15 @@
   (a mid-edit manifest must still not trip `fail_closed`), and it now requires
   exactly one `deps.skipped` finding with reason `unparseable` for `go.mod`.
   Not weakened: it asserts more than before.
+
+## web/dist rebuild (make web-check), first fresh-clone run
+
+- Error: a fresh `git worktree` + `npm ci && npm run build` produced a
+  different CSS file (`style-Cn0ndbNw.css` replaced, `index.html` hash
+  changed), so the committed `web/dist` would have failed CI's staleness check.
+- Suspected cause: Tailwind v4 automatic source detection scanned files
+  outside `web/src`, so the class candidates depended on what was on disk.
+- Fix: `web/src/index.css` uses `@import "tailwindcss" source(none);` with
+  explicit `@source` paths. Verified byte-identical output from a fresh
+  worktree and with stray class names on disk.
+

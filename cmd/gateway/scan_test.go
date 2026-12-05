@@ -35,7 +35,7 @@ func TestScanPathsChecksLargeIaCFilesAndReportsCuts(t *testing.T) {
 	}
 
 	// Default limit: the 1.2 MiB file is read in full.
-	got, _, err := scanPaths([]string{dir}, policy.SecretsPolicy{}, policy.ScannerLimits{})
+	got, _, err := scanPaths([]string{dir}, policy.SecretsPolicy{}, policy.ScannerLimits{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestScanPathsChecksLargeIaCFilesAndReportsCuts(t *testing.T) {
 	}
 
 	// A lowered limit cuts it, and the cut is reported.
-	got, _, err = scanPaths([]string{dir}, policy.SecretsPolicy{}, policy.ScannerLimits{MaxFileBytes: 64 << 10})
+	got, _, err = scanPaths([]string{dir}, policy.SecretsPolicy{}, policy.ScannerLimits{MaxFileBytes: 64 << 10}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

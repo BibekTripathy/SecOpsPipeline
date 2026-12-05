@@ -142,6 +142,7 @@ gateway scan -policy policy.yaml internal/
 gateway scan -baseline base.yaml .      # honour accepted findings
 gateway scan -sarif out.json .          # machine-readable output
 gateway scan -quiet .                   # just the verdict line
+gateway scan -deps .                    # also check dependencies against OSV
 ```
 
 It exits non-zero on a `block` verdict, so it works as a pre-commit hook or a
@@ -154,8 +155,23 @@ exec gateway scan -quiet .
 ```
 
 This reads the filesystem rather than a git repository, so it covers the
-secrets and IaC scanners but not commit signatures (which need commits) or
-dependencies (which need a network call).
+secrets and IaC scanners but not commit signatures (which need commits).
+
+Dependencies are checked only with `-deps`, because that needs a network call:
+every `package-lock.json`, `go.mod` and `requirements.txt` under the scanned
+paths (not inside `node_modules`, `vendor`, `.git` or `bin`) is sent to the
+OSV API. The policy's `dependencies:` size limit and `on_skip` apply, findings
+go through the same policy and baseline as the others, and a failed OSV query
+is a scanner error, so `fail_closed` decides the verdict instead of the check
+silently passing.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `-deps` | off | also check dependency manifests against OSV |
+| `-osv-endpoint` | `https://api.osv.dev` | OSV API to query; point it at a mirror when air-gapped, or at a stub in tests |
+| `-osv-timeout` | scanner default (30s) | bound on the OSV query |
+
+Without `-deps` nothing touches the network.
 
 ---
 

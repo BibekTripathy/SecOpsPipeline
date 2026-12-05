@@ -108,6 +108,23 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@latest
           govulncheck ./...
 
+  scan:
+    name: self-scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The gateway gates itself: secrets and IaC rules over the whole
+      # tree, plus an OSV check of go.mod and web/package-lock.json
+      # (-deps, which needs the network). A vulnerable dependency, or an
+      # OSV outage under fail_closed, fails the job.
+      - name: make scan
+        run: make scan
+
   benchmark:
     name: benchmark
     runs-on: ubuntu-latest

@@ -58,9 +58,11 @@ docker-smoke: docker
 	./scripts/smoke-test.sh $(IMAGE)
 
 # Scan this repository with its own rules. The gateway should be able
-# to pass the checks it enforces on everyone else.
+# to pass the checks it enforces on everyone else. -deps also checks go.mod
+# and web/package-lock.json for known-vulnerable packages, so it needs
+# network access to the OSV API (api.osv.dev).
 scan: build
-	./bin/$(BINARY) scan -baseline .gateway-baseline.yaml -policy configs/policy.example.yaml .
+	./bin/$(BINARY) scan -deps -baseline .gateway-baseline.yaml -policy configs/policy.example.yaml .
 
 # --- reviewer dashboard (web/) --------------------------------------
 
