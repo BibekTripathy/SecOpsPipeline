@@ -36,6 +36,9 @@ type Case struct {
 	WantRule string
 	// WantLine is the line the credential is on, or 0 to skip the check.
 	WantLine int
+	// Secret is the planted credential itself, for tests that need the raw
+	// value (to check it never leaks). Empty for negatives.
+	Secret string
 	// Note explains what the case is probing.
 	Note string
 }
@@ -143,6 +146,7 @@ func mk(name, path, rule, secret, content, note string) Case {
 		Content:  content,
 		WantRule: rule,
 		WantLine: lineOf(content, secret),
+		Secret:   secret,
 		Note:     note,
 	}
 }

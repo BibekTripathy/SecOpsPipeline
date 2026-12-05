@@ -145,7 +145,7 @@ func runServe(args []string) error {
 	}
 
 	scanners := scanner.NewRegistry(
-		secrets.New(verifier),
+		gateway.NewSecretsScanner(verifier),
 		signature.New(cfg.Scan.RequireSignedCommits),
 	)
 	if cfg.Scan.IaC {

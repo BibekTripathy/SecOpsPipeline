@@ -110,7 +110,11 @@ func (s *Server) rejectHold(w http.ResponseWriter, r *http.Request) {
 // which a reviewer may have pasted a secret into.
 func (s *Server) decisionError(w http.ResponseWriter, id string, p Principal, err error) {
 	switch {
-	case errors.Is(err, gateway.ErrNoteRequired):
+	case errors.Is(err, gateway.ErrNoteRequired),
+		errors.Is(err, gateway.ErrNoteTooLong),
+		errors.Is(err, gateway.ErrNoteContainsSecret):
+		// The messages are safe to return: the credential error carries only
+		// rule ids and the redacted excerpt, never the match.
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, gateway.ErrHoldConflict):
 		writeError(w, http.StatusConflict, "this push has already been rejected or expired")

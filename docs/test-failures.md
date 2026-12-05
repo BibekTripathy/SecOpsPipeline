@@ -225,3 +225,18 @@
   changed. With that fixed, the old unlocked reader produced false
   "unexpected end of JSON input" failures in 7 of 10 control runs (about 1% of
   reads); the locked snapshot reader produced none.
+
+## TestGuardCoversStoredNotes (internal/dashboard/data_test.go), after notes were scanned
+
+- Error: `reject = 400: {"error":"the note looks like it contains a credential
+  (aws-access-key-id: AKIA************MPLE); remove it and try again — nothing
+  was recorded"}`.
+- Suspected cause: the test's setup became invalid, not the code. It stored a
+  credential by posting a reject whose note contained an AWS key, which the new
+  note check now refuses on purpose. The test's purpose still holds: the
+  response guard must withhold a credential already stored (a note recorded
+  before notes were scanned).
+- Fix: only the setup changed. It writes the legacy note straight into the
+  store and the audit log, bypassing Reviewer, with a comment saying why.
+  Every assertion is unchanged: both GETs are still withheld with 500, and the
+  log carries the rule id but not the key.

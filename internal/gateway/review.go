@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/audit"
@@ -239,16 +238,13 @@ func (r *Reviewer) Expire(ctx context.Context, age time.Duration) ([]store.HeldP
 }
 
 // requireNote checks the inputs every human decision needs and returns the
-// trimmed note. It runs before anything touches the database.
+// trimmed note (see validateNote for the note rules). It runs before anything
+// touches the database.
 func requireNote(who ReviewerIdentity, note, verb string) (string, error) {
 	if who.Username == "" {
 		return "", errors.New("a reviewer is required, so the decision is attributable")
 	}
-	note = strings.TrimSpace(note)
-	if note == "" {
-		return "", fmt.Errorf("%w: say why this push is %s", ErrNoteRequired, verb)
-	}
-	return note, nil
+	return validateNote(note, verb)
 }
 
 // decide claims the hold and writes the audit entry in one transaction.

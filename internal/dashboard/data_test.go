@@ -930,8 +930,16 @@ func TestGuardCoversStoredNotes(t *testing.T) {
 	d := newDataFixture(t, 0)
 	d.mainHold()
 	rita := d.as("rita", nil)
-	if rr := rita.post("/api/holds/p1/reject", note("rotated "+fakeAWSKey)); rr.Code != http.StatusOK {
-		t.Fatalf("reject = %d: %s", rr.Code, rr.Body)
+	// Setup bypasses Reviewer on purpose: it now refuses such notes, but legacy notes were recorded before notes were scanned.
+	legacy := "rotated " + fakeAWSKey
+	if err := d.db.ResolveHeldPush(context.Background(), "p1", store.HeldRejected, d.devID, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.auditLog.Append(audit.Entry{
+		PushID: "p1", Repo: holdRepo, Ref: "refs/heads/main", NewRev: d.commits[2], Actor: "rita",
+		Verdict: "rejected", Reasons: []string{"review: rejected", "note: " + legacy, "via: dashboard token " + rita.id},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	for _, p := range []string{"/api/holds/p1", "/api/audit"} {
 		rr := rita.get(p)
