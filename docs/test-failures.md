@@ -345,3 +345,17 @@ Mistakes in the new script, each fixed in the script with no check weakened:
   inline style and requires that neither runs and a violation is recorded.
 - A "hold still pending" check looked for text shown only on resolved holds.
   It now asserts that no "This hold is ..." text appears.
+
+## internal/policy verification tests (V1), while they were written
+
+Mistakes in the new tests or in applying the edit, each fixed with no
+assertion weakened:
+
+- The package did not compile: `finding.Finding does not satisfy comparable`
+  in verification_test.go. The test used slices.Contains on findings, which
+  hold a map. It compares with reflect.DeepEqual instead.
+- TestVerificationValidationRejectsBadValue: `value "valid": Validate returned
+  nil`. The scripted edit adding the check to Validate had not applied (wrong
+  indentation in the match string), so validation was genuinely missing; the
+  test caught it. The check is now in Validate. The same slip first left the
+  Rule.Verification field out (`r.Verification undefined`).

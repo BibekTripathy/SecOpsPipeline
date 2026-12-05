@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/BibekTripathy/SecOpsPipeline/internal/finding"
@@ -212,6 +213,15 @@ type Rule struct {
 	MinSeverity *finding.Severity `yaml:"min_severity"`
 	// PathGlob matches finding.File against a filepath.Match pattern.
 	PathGlob string `yaml:"path_glob"`
+	// Verification restricts the rule to secrets findings whose credential
+	// verification status is one of the listed values (verified,
+	// unverified, unknown). An empty list means "any", including findings
+	// with no status at all. When the list is non-empty, a finding with no
+	// status (other scanners, skip notices) never matches. Listing a value
+	// twice is harmless and accepted.
+	//
+	// Verification can never lower a verdict: see Evaluate.
+	Verification []finding.Verification `yaml:"verification"`
 
 	Action Verdict `yaml:"action"`
 }
@@ -304,6 +314,11 @@ func (p *Policy) Validate() error {
 		if r.PathGlob != "" && !globmatch.Valid(r.PathGlob) {
 			return fmt.Errorf("rule %q: bad path_glob %q", r.Name, r.PathGlob)
 		}
+		for _, v := range r.Verification {
+			if !v.Valid() {
+				return fmt.Errorf("rule %q: verification: unknown value %q (want verified, unverified or unknown)", r.Name, string(v))
+			}
+		}
 	}
 	return nil
 }
@@ -313,7 +328,44 @@ func (p *Policy) Validate() error {
 //
 // Every rule is evaluated against every finding and the strictest matching
 // verdict wins, so rule order in the file does not change the outcome.
+//
+// Credential verification can never lower a verdict. The decision is computed
+// twice: on the findings as given, and on a copy where every verification
+// status is replaced by "unknown", which is what the push would look like with
+// verification off. The stricter of the two is returned. Every caller goes
+// through here, so none can bypass the guarantee.
 func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decision {
+	given, _ := p.evaluate(findings, scannerErrors)
+
+	hasStatus := false
+	blind := make([]finding.Finding, len(findings))
+	copy(blind, findings)
+	for i := range blind {
+		if blind[i].Verification != finding.VerificationNone {
+			blind[i].Verification = finding.VerificationUnknown
+			hasStatus = true
+		}
+	}
+	if !hasStatus {
+		return given
+	}
+
+	floor, floorIdx := p.evaluate(blind, scannerErrors)
+	if given.Verdict.rank() >= floor.Verdict.rank() {
+		return given
+	}
+	// Report the caller's own findings, not the status-stripped copies.
+	for i := range floor.Triggered {
+		floor.Triggered[i].Finding = findings[floorIdx[i]]
+	}
+	floor.Reasons = append(floor.Reasons,
+		fmt.Sprintf("verdict kept at %s: credential verification may not relax it", floor.Verdict))
+	return floor
+}
+
+// evaluate is one pass of the rules. The returned indices give, for each
+// Triggered entry, the position of its finding in the input.
+func (p *Policy) evaluate(findings []finding.Finding, scannerErrors int) (Decision, []int) {
 	d := Decision{Verdict: p.Default}
 
 	if scannerErrors > 0 && p.FailClosed {
@@ -327,13 +379,15 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 		rules = append(append([]Rule(nil), rules...), implicit...)
 	}
 
+	var idx []int
 	counted := map[string]int{}
-	for _, f := range findings {
+	for i, f := range findings {
 		for _, r := range rules {
 			if !r.matches(f) {
 				continue
 			}
 			d.Triggered = append(d.Triggered, Match{Rule: r.Name, Finding: f})
+			idx = append(idx, i)
 			counted[r.Name]++
 			if r.Action.rank() > d.Verdict.rank() {
 				d.Verdict = r.Action
@@ -347,7 +401,7 @@ func (p *Policy) Evaluate(findings []finding.Finding, scannerErrors int) Decisio
 				fmt.Sprintf("rule %q -> %s (%d finding(s))", r.Name, r.Action, n))
 		}
 	}
-	return d
+	return d, idx
 }
 
 func (r Rule) matches(f finding.Finding) bool {
@@ -370,6 +424,9 @@ func (r Rule) matches(f finding.Finding) bool {
 		return false
 	}
 	if r.PathGlob != "" && !globmatch.Match(r.PathGlob, f.File) {
+		return false
+	}
+	if len(r.Verification) > 0 && !slices.Contains(r.Verification, f.Verification) {
 		return false
 	}
 	return true
