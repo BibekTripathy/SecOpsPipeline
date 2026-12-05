@@ -27,6 +27,16 @@ admin_listen: 127.0.0.1:9090
 #   session_ttl: 8h
 #   origin: ""            # e.g. https://gateway.example.com
 
+# Behind a reverse proxy (cloudflared, nginx, a load balancer) every request
+# arrives from the proxy's address. List the proxy's address here so the real
+# client address is used for rate limits and logs. Forwarding
+# headers are believed ONLY from a direct peer inside these CIDRs and ignored
+# from everyone else. Leave empty when clients connect directly. A /0 is
+# refused. cloudflared on the same host connects from loopback.
+# server:
+#   trusted_proxies: ["127.0.0.1/32", "::1/128"]
+#   client_ip_header: CF-Connecting-IP   # "" means X-Forwarded-For only
+
 # Reclaim quarantine repositories from held pushes nobody reviews.
 hold_expiry: 168h
 

@@ -183,3 +183,68 @@ func TestDashboardDefaultsAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestServerDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if cfg.Server.ClientIPHeader != "CF-Connecting-IP" || len(cfg.Server.TrustedProxies) != 0 {
+		t.Errorf("unexpected server defaults: %+v", cfg.Server)
+	}
+
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{"defaults ok", func(*Config) {}, ""},
+		{"valid proxies", func(c *Config) { c.Server.TrustedProxies = []string{"127.0.0.1/32", "::1/128", "10.0.0.0/8"} }, ""},
+		{"empty header ok", func(c *Config) { c.Server.ClientIPHeader = "" }, ""},
+		{"bare ip", func(c *Config) { c.Server.TrustedProxies = []string{"10.0.0.5"} }, "server.trusted_proxies: "},
+		{"host bits", func(c *Config) { c.Server.TrustedProxies = []string{"10.0.0.1/8"} }, "did you mean 10.0.0.0/8?"},
+		{"zero prefix", func(c *Config) { c.Server.TrustedProxies = []string{"0.0.0.0/0"} }, "server.trusted_proxies: "},
+		{"mapped prefix", func(c *Config) { c.Server.TrustedProxies = []string{"::ffff:10.0.0.0/104"} }, "server.trusted_proxies: "},
+		{"empty entry", func(c *Config) { c.Server.TrustedProxies = []string{""} }, "server.trusted_proxies: "},
+		{"bad header", func(c *Config) { c.Server.ClientIPHeader = "Bad Header" }, "server.client_ip_header: "},
+		{"xff header", func(c *Config) { c.Server.ClientIPHeader = "x-forwarded-for" }, "server.client_ip_header: "},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := Default()
+			tt.mutate(c)
+			err := c.Validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Validate = %v, want error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadServerBlock(t *testing.T) {
+	load := func(body string) (*Config, error) {
+		path := filepath.Join(t.TempDir(), "gateway.yaml")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(path)
+	}
+	cfg, err := load("server:\n  trusted_proxies: [\"127.0.0.1/32\", \"fd00::/8\"]\n  client_ip_header: \"\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Server.TrustedProxies) != 2 || cfg.Server.ClientIPHeader != "" {
+		t.Errorf("server = %+v", cfg.Server)
+	}
+	if _, err := load("server:\n  trusted_proxies: [\"0.0.0.0/0\"]\n"); err == nil ||
+		!strings.Contains(err.Error(), "server.trusted_proxies: ") {
+		t.Errorf("Load /0 error = %v", err)
+	}
+	if _, err := load("server:\n  client_ip_header: \"X Y\"\n"); err == nil ||
+		!strings.Contains(err.Error(), "server.client_ip_header: ") {
+		t.Errorf("Load bad header error = %v", err)
+	}
+}

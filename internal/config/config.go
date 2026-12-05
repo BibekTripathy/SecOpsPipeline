@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BibekTripathy/SecOpsPipeline/internal/clientip"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/quarantine"
 	"github.com/BibekTripathy/SecOpsPipeline/internal/verify"
 	"gopkg.in/yaml.v3"
@@ -42,6 +43,23 @@ type Config struct {
 	Audit    AuditConfig     `yaml:"audit"`
 
 	Dashboard DashboardConfig `yaml:"dashboard"`
+
+	Server ServerConfig `yaml:"server"`
+}
+
+// ServerConfig describes how clients reach the gateway when a reverse proxy
+// (cloudflared, nginx, a load balancer) sits in front of it.
+type ServerConfig struct {
+	// TrustedProxies are CIDRs of reverse proxies whose forwarding headers
+	// are believed. Headers are read only from a direct peer inside one of
+	// these; from anyone else they are ignored. Empty trusts nothing, so
+	// every request is attributed to its TCP peer. A /0 is refused because
+	// it would let anyone spoof their address.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+	// ClientIPHeader names a header holding exactly one client IP, set by
+	// the trusted proxy (CF-Connecting-IP for Cloudflare). An empty string
+	// means X-Forwarded-For only, which is always the fallback.
+	ClientIPHeader string `yaml:"client_ip_header"`
 }
 
 // DashboardConfig controls the reviewer web dashboard, served from the admin
@@ -248,6 +266,7 @@ func Default() *Config {
 			Enabled:    true,
 			SessionTTL: 8 * time.Hour,
 		},
+		Server: ServerConfig{ClientIPHeader: "CF-Connecting-IP"},
 	}
 }
 
@@ -326,6 +345,12 @@ func (c *Config) Validate() error {
 	}
 	if err := validateOrigin(c.Dashboard.Origin); err != nil {
 		return fmt.Errorf("dashboard.origin: %w", err)
+	}
+	if _, err := clientip.ParseTrusted(c.Server.TrustedProxies); err != nil {
+		return fmt.Errorf("server.trusted_proxies: %w", err)
+	}
+	if err := clientip.ValidateHeader(c.Server.ClientIPHeader); err != nil {
+		return fmt.Errorf("server.client_ip_header: %w", err)
 	}
 	names := make([]string, 0, len(c.Repos))
 	for name := range c.Repos {
