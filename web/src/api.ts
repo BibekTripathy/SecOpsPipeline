@@ -9,10 +9,13 @@ import type {
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, message: string) {
+  /** Machine-readable error code from the server, when it sends one. */
+  code: string | undefined
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -52,7 +55,9 @@ async function request<T>(path: string, { method = 'GET', body, csrf }: Opts = {
       data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
         ? data.error
         : `Request failed (HTTP ${res.status})`
-    throw new ApiError(res.status, msg)
+    const code =
+      data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' ? data.code : undefined
+    throw new ApiError(res.status, msg, code)
   }
   return data as T
 }

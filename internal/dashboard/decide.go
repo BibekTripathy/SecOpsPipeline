@@ -10,6 +10,18 @@ import (
 	"github.com/BibekTripathy/SecOpsPipeline/internal/store"
 )
 
+// Machine-readable codes on 400 note errors, so the UI never matches on text.
+const (
+	codeNoteRequired       = "note_required"
+	codeNoteTooLong        = "note_too_long"
+	codeNoteContainsSecret = "note_contains_secret"
+)
+
+// writeCodedError is writeError plus a "code" field.
+func writeCodedError(w http.ResponseWriter, status int, msg, code string) {
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
 // maxDecisionBody bounds the approve/reject request body.
 const maxDecisionBody = 16 << 10
 
@@ -110,12 +122,14 @@ func (s *Server) rejectHold(w http.ResponseWriter, r *http.Request) {
 // which a reviewer may have pasted a secret into.
 func (s *Server) decisionError(w http.ResponseWriter, id string, p Principal, err error) {
 	switch {
-	case errors.Is(err, gateway.ErrNoteRequired),
-		errors.Is(err, gateway.ErrNoteTooLong),
-		errors.Is(err, gateway.ErrNoteContainsSecret):
-		// The messages are safe to return: the credential error carries only
+	case errors.Is(err, gateway.ErrNoteRequired):
+		writeCodedError(w, http.StatusBadRequest, err.Error(), codeNoteRequired)
+	case errors.Is(err, gateway.ErrNoteTooLong):
+		writeCodedError(w, http.StatusBadRequest, err.Error(), codeNoteTooLong)
+	case errors.Is(err, gateway.ErrNoteContainsSecret):
+		// The message is safe to return: the credential error carries only
 		// rule ids and the redacted excerpt, never the match.
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeCodedError(w, http.StatusBadRequest, err.Error(), codeNoteContainsSecret)
 	case errors.Is(err, gateway.ErrHoldConflict):
 		writeError(w, http.StatusConflict, "this push has already been rejected or expired")
 	case errors.Is(err, gateway.ErrAuditUnavailable):

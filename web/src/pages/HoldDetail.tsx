@@ -51,7 +51,12 @@ function DecisionPanel({ hold, onDone }: { hold: Hold; onDone: () => void }) {
       const err = e instanceof ApiError ? e : new ApiError(0, 'Unexpected error.')
       if (err.status === 401) expire()
       else if (err.status === 403) setError('This token lacks the review scope.')
-      else setError(err.message)
+      else if (err.code === 'note_contains_secret') {
+        // Do not keep the refused credential on this page: the server's
+        // message names the rule and a masked excerpt; the note is dropped.
+        setComment('')
+        setError(`${err.message}. The note was cleared so the credential is not kept on this page.`)
+      } else setError(err.message)
       setConfirming(null)
     } finally {
       setBusy(false)
