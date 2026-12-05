@@ -187,6 +187,22 @@ so a slow KDF defends against nothing and would add ~100ms of CPU to every
 push. User passwords, for the web login that does not exist yet, use bcrypt
 at cost 12, because those are human-chosen.
 
+### Token scopes
+
+A token carries one or more scopes, set with `-scopes` at issue time:
+
+- `push` forwards commits through the gateway.
+- `review` uses the reviewer dashboard: viewing held pushes and the audit log,
+  approving and rejecting. It is required for the dashboard and grants nothing
+  on the git path, so a review token cannot push.
+- `admin` manages users and tokens, and implies every other scope.
+- `approve` is reserved and currently unenforced: no code path checks it, so
+  granting it has no effect. Release of held pushes is decided by `review`
+  (dashboard) and by the local `gateway review -approve` command.
+
+`gateway token -issue` refuses an unknown scope name, so a typo such as
+`reveiw` fails instead of issuing a token with no useful scope.
+
 ### Per-token repository allowlists
 
 A token may carry a list of repositories it can push to (`-repos` at issue
@@ -202,8 +218,8 @@ that may not reach a repository gets exactly the same `404` as a repository
 the gateway does not have, for both `info/refs` and `git-receive-pack`, so a
 restricted token cannot use the difference to discover which repositories
 exist. `gateway token -issue` refuses a pattern that matches no configured
-repository, and warns on stderr when a push or approve token is issued
-without `-repos`. A future release may make `-repos` mandatory.
+repository, and warns on stderr when a push, approve or review token is
+issued without `-repos`. A future release may make `-repos` mandatory.
 
 Held pushes are released by `gateway review -approve -as <user>`, a local
 operator command that does not present a token, so the allowlist is not

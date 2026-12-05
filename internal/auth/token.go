@@ -36,8 +36,12 @@ type Scope string
 const (
 	// ScopePush allows forwarding commits through the gateway.
 	ScopePush Scope = "push"
-	// ScopeApprove allows releasing a held push.
+	// ScopeApprove allows releasing a held push. It is reserved: no code path
+	// checks it yet, so granting it has no effect today.
 	ScopeApprove Scope = "approve"
+	// ScopeReview allows using the reviewer dashboard: viewing held pushes and
+	// the audit log, approving and rejecting.
+	ScopeReview Scope = "review"
 	// ScopeAdmin allows managing users and tokens.
 	ScopeAdmin Scope = "admin"
 )

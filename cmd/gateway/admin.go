@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -68,7 +69,7 @@ func runToken(args []string) error {
 	configPath := fs.String("config", defaultConfigPath, "configuration file")
 	username := fs.String("user", "", "username to act on")
 	issue := fs.String("issue", "", "issue a token with this name")
-	scopes := fs.String("scopes", "push", "comma-separated scopes: push, approve, admin")
+	scopes := fs.String("scopes", "push", "comma-separated scopes: push, approve, review, admin")
 	repos := fs.String("repos", "", "comma-separated repos (names or globs like acme/*) the token may push to; empty means all configured repos")
 	ttl := fs.Duration("ttl", 0, "token lifetime; 0 never expires")
 	list := fs.Bool("list", false, "list the user's tokens")
@@ -108,12 +109,16 @@ func runToken(args []string) error {
 		if err := validateRepoPatterns(cfg, patterns); err != nil {
 			return err
 		}
-		secret, tok, err := auth.NewToken(u.ID, *issue, parseScopes(*scopes), *ttl)
+		tokScopes, err := parseScopes(*scopes)
+		if err != nil {
+			return err
+		}
+		secret, tok, err := auth.NewToken(u.ID, *issue, tokScopes, *ttl)
 		if err != nil {
 			return err
 		}
 		tok.Repos = patterns
-		if len(patterns) == 0 && (tok.HasScope(auth.ScopePush) || tok.HasScope(auth.ScopeApprove)) {
+		if needsRepoWarning(tok) {
 			fmt.Fprintln(os.Stderr, "warning: this token can reach every configured repository; pass -repos to restrict it.")
 		}
 		if err := db.CreateToken(ctx, tok); err != nil {
@@ -181,12 +186,32 @@ func tokenState(t auth.Token) string {
 	return "active"
 }
 
-func parseScopes(s string) []auth.Scope {
+// knownScopes lists every scope a token may be issued with, in help order.
+var knownScopes = []auth.Scope{auth.ScopePush, auth.ScopeApprove, auth.ScopeReview, auth.ScopeAdmin}
+
+// parseScopes splits a -scopes value and refuses any name that is not a known
+// scope, so a typo such as "reveiw" cannot silently issue a useless token. An
+// empty value yields no scopes, as it always has.
+func parseScopes(s string) ([]auth.Scope, error) {
 	var out []auth.Scope
 	for _, part := range splitComma(s) {
-		out = append(out, auth.Scope(part))
+		sc := auth.Scope(part)
+		if !slices.Contains(knownScopes, sc) {
+			return nil, fmt.Errorf("-scopes: unknown scope %q; valid scopes are push, approve, review, admin", part)
+		}
+		out = append(out, sc)
 	}
-	return out
+	return out, nil
+}
+
+// needsRepoWarning reports whether a token with no -repos allowlist can reach
+// every configured repository while holding a scope that moves code or
+// decisions: push, approve or review.
+func needsRepoWarning(t auth.Token) bool {
+	if len(t.Repos) != 0 {
+		return false
+	}
+	return t.HasScope(auth.ScopePush) || t.HasScope(auth.ScopeApprove) || t.HasScope(auth.ScopeReview)
 }
 
 func splitComma(s string) []string {
